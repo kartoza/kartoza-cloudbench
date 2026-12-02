@@ -9,6 +9,7 @@ from .cng_lite_job import (
     CngLiteJob,
     CngLiteJobStatus,
     JobCancelled,
+    is_awaiting_layer_selection,
     readable_layer_error,
 )
 from .cng_lite_job_log import CngLiteJobLog
@@ -27,5 +28,6 @@ __all__ = [
     "CngLiteJobStatus",
     "JobCancelled",
     "S3Connection",
+    "is_awaiting_layer_selection",
     "readable_layer_error",
 ]

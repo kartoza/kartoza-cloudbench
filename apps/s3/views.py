@@ -61,6 +61,7 @@ from .models import (
     CngLiteJob,
     CngLiteServer,
     S3Connection,
+    is_awaiting_layer_selection,
 )
 from .mosaic import start_mosaic
 from .pmtiles import (
@@ -1168,8 +1169,10 @@ def _recent_conversion_jobs(user):
     Lets progress be followed from anywhere in the app - not just the
     upload dialog that started it, which may have been closed or the page
     refreshed. A GeoPackage still waiting for its layers to be picked is
-    left out: that step belongs to the open upload dialog. So are the layers
-    of a bulk upload, which is listed as one entry (see S3BulkListView). A running job
+    included (flagged `awaitingLayerSelection`) so the Jobs panel can offer
+    to reopen its picker instead of leaving an on-demand server running
+    with no way back to it. The layers of a bulk upload are left out,
+    though: that's listed as one entry (see S3BulkListView). A running job
     that stopped reporting is marked failed first (see expire_stalled_job).
 
     Piggybacks on this call (made whenever this user's browser polls their
@@ -1188,11 +1191,13 @@ def _recent_conversion_jobs(user):
             Q(status__in=ACTIVE_CNG_LITE_JOB_STATUSES)
             | Q(completed_at__gte=timezone.now() - RECENT_JOBS_WINDOW)
         )
-        .exclude(AWAITING_LAYER_SELECTION)
         .order_by("-created_at")[:RECENT_JOBS_LIMIT]
     )
     for job in jobs:
-        if job.status in ACTIVE_CNG_LITE_JOB_STATUSES:
+        # Awaiting layer selection has its own, longer timeout (above) -
+        # expire_stalled_job's shorter one is for a conversion actually
+        # running, which this isn't.
+        if job.status in ACTIVE_CNG_LITE_JOB_STATUSES and not is_awaiting_layer_selection(job):
             expire_stalled_job(job)
     return jobs
 
@@ -1282,7 +1287,9 @@ class S3ConversionJobsView(APIView):
 
         202 with the job, now cancelling - it ends cancelled once whatever
         runs it has stopped (and its on-demand server is deleted). 409 if
-        it can't be cancelled any more (publishing, or finished).
+        it can't be cancelled any more (publishing, or finished). A
+        GeoPackage awaiting layer selection has nothing running to stop -
+        see cancel_geopackage_inspection.
         """
         try:
             conversion_id = uuid.UUID(job_id or "")
@@ -1292,9 +1299,13 @@ class S3ConversionJobsView(APIView):
         if job is None:
             return Response({"error": "Job not found"}, status=status.HTTP_404_NOT_FOUND)
         try:
-            cancel_job(job)
+            if is_awaiting_layer_selection(job):
+                cancel_geopackage_inspection(job.id, request.user)
+            else:
+                cancel_job(job)
         except ValueError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
+        job.refresh_from_db()
         return Response(job.to_dict(), status=status.HTTP_202_ACCEPTED)
 
 

@@ -602,6 +602,13 @@ export type ConversionJobStatus =
 // Conversion job
 export interface ConversionJob {
   id: string
+  // The S3 connection it uploads to/from — lets a GeoPackage awaiting layer
+  // selection be reopened in the right connection's upload dialog.
+  connectionId?: string | null
+  // A GeoPackage sitting on 'pending' with its layers already read: nothing
+  // is running it, but its on-demand server is kept, waiting for the Jobs
+  // panel (or the upload dialog, if still open) to let the layers be picked.
+  awaitingLayerSelection?: boolean
   sourcePath: string
   // Null when the job produced multiple files (e.g. one PMTiles per
   // GeoPackage vector layer) — see outputPaths for the full list.

@@ -138,6 +138,16 @@ AWAITING_LAYER_SELECTION = Q(
 )
 
 
+def is_awaiting_layer_selection(job):
+    """Whether `job` matches AWAITING_LAYER_SELECTION, without a query."""
+    return (
+        job.status == CngLiteJobStatus.PENDING
+        and job.layers is None
+        and job.source_name.lower().endswith(".gpkg")
+        and job.batch_id is None
+    )
+
+
 class CngLiteJob(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     kind = models.CharField(max_length=20, default="pmtiles")
@@ -543,6 +553,11 @@ class CngLiteJob(models.Model):
             "progress": self.progress,
             "message": self.message,
             "error": self.error,
+            "connectionId": str(self.connection_id) if self.connection_id else None,
+            # A GeoPackage sitting on PENDING with its layers already read,
+            # for the Jobs panel to reopen the picker instead of just
+            # showing it as idle (see AWAITING_LAYER_SELECTION).
+            "awaitingLayerSelection": is_awaiting_layer_selection(self),
             "sourcePath": self.source_name,
             "sourceStoredPath": (
                 f"s3://{self.bucket}/{self.source_key}" if self.source_key else None

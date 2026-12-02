@@ -211,6 +211,17 @@ def test_delete_cancels_it(job):
 
 
 @pytest.mark.django_db
+def test_delete_a_geopackage_awaiting_layer_selection_cancels_it_too(job):
+    # cancel_job alone 409s here (nothing's running to notice CANCELLING -
+    # see test_a_geopackage_waiting_for_its_layers_isnt_cancelled_here); the
+    # view must dispatch to cancel_geopackage_inspection instead.
+    waiting = job(status=Status.PENDING, source_name="roads.gpkg", layers=None)
+    response = delete(waiting.owner, waiting.id)
+    assert response.status_code == 202
+    assert response.json()["status"] == "cancelled"
+
+
+@pytest.mark.django_db
 def test_delete_too_late(job):
     publishing = job(status=Status.PUBLISHING)
     response = delete(publishing.owner, publishing.id)
