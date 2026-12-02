@@ -105,6 +105,9 @@ export default function S3UploadDialog() {
 
   // Dialog data
   const connectionId = dialogData?.data?.connectionId as string | undefined
+  // Opened from the Jobs panel, for a GeoPackage left awaiting layer
+  // selection: skip straight to its picker instead of starting a new upload.
+  const resumeJobId = dialogData?.data?.resumeJobId as string | undefined
   // The folder the user was browsing when they clicked Upload, if any —
   // used to default the object key so the file lands where they were looking.
   const folderPrefix = (dialogData?.data?.prefix as string | undefined) || ''
@@ -342,6 +345,11 @@ export default function S3UploadDialog() {
     if (!inspectJob.inspection) return
     const { layers, rasterTables } = inspectJob.inspection
     setIsInspecting(false)
+    // Resumed from the Jobs panel: there's no File object, just its name
+    // (for the summary above the picker) and size, both from the job.
+    if (!selectedFile) {
+      setSelectedFile(new File([], inspectJob.sourcePath))
+    }
     if (layers.length === 0 && rasterTables.length === 0) {
       toast({
         title: 'Nothing to convert',
@@ -364,7 +372,7 @@ export default function S3UploadDialog() {
         ...rasterTables.map((table) => `raster:${table.name}`),
       ])
     )
-  }, [isInspecting, inspectJob, toast])
+  }, [isInspecting, inspectJob, toast, selectedFile])
 
   // Reset form when dialog opens
   useEffect(() => {
@@ -376,6 +384,17 @@ export default function S3UploadDialog() {
       setEarlierJobs([])
     }
   }, [isOpen, resetInputs])
+
+  // Resuming a GeoPackage left awaiting layer selection (opened from the
+  // Jobs panel, not by picking a file here): the existing inspectJob
+  // polling below picks up its already-finished inspection and shows the
+  // picker the same way a fresh upload's does, once it's fetched.
+  useEffect(() => {
+    if (isOpen && resumeJobId) {
+      setGpkgJobId(resumeJobId)
+      setIsInspecting(true)
+    }
+  }, [isOpen, resumeJobId])
 
   // Update recommended format when file changes
   useEffect(() => {
@@ -702,11 +721,9 @@ export default function S3UploadDialog() {
 
   const handleClose = () => {
     // Closing while still being inspected, or while the layer picker is up,
-    // would otherwise leave that job (and its on-demand server, if any)
-    // running unattended — cancel it.
-    if ((isInspecting || inLayerPickerMode) && gpkgJobId) {
-      api.cancelGeoPackageInspection(gpkgJobId).catch(() => {})
-    }
+    // leaves that job (and its on-demand server, if any) running - same as
+    // closing on any other active conversion. It's tracked, and can still
+    // be cancelled or (once inspected) reopened, from the Jobs panel.
     closeDialog()
   }
 
@@ -750,6 +767,15 @@ export default function S3UploadDialog() {
           {isCheckingTools ? (
             <Center py={20}>
               <Spinner size="lg" color="orange.500" />
+            </Center>
+          ) : resumeJobId && isInspecting && !gpkgFlowActive ? (
+            /* Reopened while CloudNativeGIS is still reading it — there's no
+               File object to show (just the job), and no picker yet. */
+            <Center py={20}>
+              <VStack spacing={3}>
+                <Spinner size="lg" color="orange.500" />
+                <Text color="gray.600" fontSize="sm">Reading GeoPackage…</Text>
+              </VStack>
             </Center>
           ) : gpkgFlowActive ? (
             /* File picked and inspected — collapse to a one-line summary so

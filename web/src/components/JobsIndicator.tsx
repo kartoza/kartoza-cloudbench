@@ -26,7 +26,7 @@ import { BULK_BATCHES_QUERY_KEY, cancelBulk, isActiveBatch, listBulk, type BulkB
 import { useUIStore } from '../stores/uiStore'
 import { batchProgress, batchSummary } from '../utils/bulkBatch'
 import type { ConversionJob } from '../types'
-import { isActiveJob, isActiveStatus, isCancellableJob, jobKindLabel, layerConversionStatuses } from '../utils/conversionJobs'
+import { isActiveJob, isActiveStatus, isCancellableJob, isReopenableGeoPackageJob, jobKindLabel, layerConversionStatuses } from '../utils/conversionJobs'
 
 // The header's list of conversions: they run on the server, so progress can
 // be followed from anywhere - after the upload dialog that started one is
@@ -46,6 +46,7 @@ function relativeTime(iso: string): string {
 function JobRow({ job }: { job: ConversionJob }) {
   const toast = useToast()
   const queryClient = useQueryClient()
+  const openDialog = useUIStore((state) => state.openDialog)
   const active = isActiveJob(job)
   const layers = active ? layerConversionStatuses(job) : null
   const cancel = async () => {
@@ -57,6 +58,12 @@ function JobRow({ job }: { job: ConversionJob }) {
     queryClient.invalidateQueries({ queryKey: CONVERSION_JOBS_QUERY_KEY })
     queryClient.invalidateQueries({ queryKey: ['conversionJob', job.id] })
   }
+  // Still being read, or read and waiting for layers to be picked: either
+  // way nothing but this job itself is tracking it once the dialog that
+  // started it is closed. Reopen it at whichever point it's at.
+  const reopenable = isReopenableGeoPackageJob(job)
+  const reopen = () =>
+    openDialog('s3upload', { mode: 'view', data: { connectionId: job.connectionId, resumeJobId: job.id } })
   return (
     <Box py={2.5} borderBottom="1px solid" borderColor="gray.100" _last={{ borderBottom: 'none' }}>
       <HStack justify="space-between" align="start" spacing={2}>
@@ -89,7 +96,7 @@ function JobRow({ job }: { job: ConversionJob }) {
           </HStack>
         )}
       </HStack>
-      {active && (
+      {active && !job.awaitingLayerSelection && (
         <Progress value={job.progress} size="xs" colorScheme="blue" borderRadius="sm" mt={2} hasStripe isAnimated />
       )}
       <Text fontSize="xs" color={job.status === 'failed' ? 'red.600' : 'gray.600'} mt={1} noOfLines={2}>
@@ -99,6 +106,11 @@ function JobRow({ job }: { job: ConversionJob }) {
         <Text fontSize="xs" color="orange.600" noOfLines={2}>
           Skipped: {job.error}
         </Text>
+      )}
+      {reopenable && (
+        <Button size="xs" variant="link" colorScheme="orange" mt={1} onClick={reopen}>
+          {job.awaitingLayerSelection ? 'Pick layers' : 'Open'}
+        </Button>
       )}
       {layers && (
         <VStack align="stretch" spacing={0.5} mt={1.5}>

@@ -79,6 +79,13 @@ export function isActiveJob(job: ConversionJob): boolean {
   return isActiveStatus(job.status)
 }
 
+// A GeoPackage still in the upload dialog's own flow - being read, or read
+// and waiting for layers to be picked - rather than a confirmed conversion.
+// Reopenable from the Jobs panel (see S3UploadDialog's resumeJobId).
+export function isReopenableGeoPackageJob(job: ConversionJob): boolean {
+  return job.status === 'inspecting' || !!job.awaitingLayerSelection
+}
+
 // What a job produces, for its label: vector layers, rasters, a mosaic, or a point cloud.
 export function jobKindLabel(job: ConversionJob): string {
   if (job.targetFormat === 'mosaic') return 'COG mosaic'
