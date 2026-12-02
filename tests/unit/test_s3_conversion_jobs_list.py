@@ -51,7 +51,9 @@ def test_lists_running_and_recently_finished_jobs_newest_first():
 
 
 @pytest.mark.django_db
-def test_hides_geopackages_awaiting_layer_selection_but_not_queued_raster_halves():
+def test_lists_a_geopackage_awaiting_layer_selection_flagged_so_and_queued_raster_halves():
+    # Flagged, not left out: the Jobs panel offers to reopen its picker
+    # (see JobsIndicator's "Pick layers") instead of hiding it unattended.
     job(status="pending", source_name="picking.gpkg", layers=None)  # the upload dialog's step
     job(
         status="pending",
@@ -61,7 +63,11 @@ def test_hides_geopackages_awaiting_layer_selection_but_not_queued_raster_halves
         message="Waiting for the vector layers to finish",
     )
 
-    assert [item["sourcePath"] for item in listed()] == ["both.gpkg"]
+    items = {item["sourcePath"]: item for item in listed()}
+    assert set(items) == {"picking.gpkg", "both.gpkg"}
+    assert items["picking.gpkg"]["awaitingLayerSelection"] is True
+    # Already has its layers (just queued behind its vector job): not this.
+    assert items["both.gpkg"]["awaitingLayerSelection"] is False
 
 
 @pytest.mark.django_db
