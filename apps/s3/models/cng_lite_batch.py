@@ -75,6 +75,7 @@ class CngLiteBatch(models.Model):
     # and billed). Null without on demand (see apps.s3.bulk_servers).
     hetzner_server_id = models.PositiveIntegerField(null=True, blank=True)
     auto_destroy = models.BooleanField(default=True)
+    create_3857 = models.BooleanField(default=True)
     create_vrt = models.BooleanField(default=False)
     vrt_name = models.CharField(max_length=255, blank=True, default="")
     vrt = models.JSONField(default=dict, blank=True)

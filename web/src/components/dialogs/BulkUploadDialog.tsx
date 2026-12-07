@@ -282,6 +282,8 @@ function ReviewStep({
   const [destination, setDestination] = useState<BulkDestination>('root')
   const [destinationPrefix, setDestinationPrefix] = useState('')
   const [onExists, setOnExists] = useState<OnExists>('skip')
+  // Each GeoTIFF's EPSG:3857 copy, needed to view it in Map Explorer.
+  const [create3857, setCreate3857] = useState(true)
   // A VRT of the GeoTIFFs, named after the folder they are in.
   const [createVrt, setCreateVrt] = useState(true)
   const [vrtName, setVrtName] = useState(`${prefix.split('/').filter(Boolean).pop() ?? 'rasters'}-vrt`)
@@ -337,6 +339,7 @@ function ReviewStep({
       onExists,
       concurrency: slots,
       sourceConnectionId: sourceId,
+      create3857,
       createVrt: makesVrt,
       vrtName: makesVrt ? vrtName.trim() : '',
       serverTypeId: limits?.onDemand ? pickedServerId : undefined,
@@ -641,6 +644,21 @@ function ReviewStep({
                   There is one conversion server, so this is how many conversions it runs at once. Large rasters and
                   point clouds need more memory: keep it low for those.
                 </Text>
+              )}
+
+              {rasters.length >= 1 && (
+                <FormControl>
+                  <Checkbox
+                    size="sm"
+                    isChecked={create3857}
+                    onChange={(e) => setCreate3857(e.target.checked)}
+                  >
+                    Create a Web Mercator (EPSG:3857) copy of each GeoTIFF
+                  </Checkbox>
+                  <Text fontSize="xs" color="gray.500" pl={6}>
+                    Needed to view a GeoTIFF in Map Explorer.
+                  </Text>
+                </FormControl>
               )}
 
               {rasters.length >= 2 && (

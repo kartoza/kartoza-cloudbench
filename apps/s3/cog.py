@@ -21,14 +21,16 @@ CONTENT_TYPE = portolan.COG_MEDIA_TYPE
 TIFF_MAGIC = (b"II*\x00", b"MM\x00*")
 
 
-def assets_for(layer_id):
-    """A raster's files: its COG (data), EPSG:3857 COG (visual), and thumbnail.
-
-    Map Explorer renders only Web Mercator COGs, hence the "_3857" one.
-    """
+def assets_for(layer_id, job=None):
+    """A raster's files: its COG (data), EPSG:3857 COG (visual), and thumbnail."""
+    wants_3857 = job is None or job.batch_id is None or job.batch.create_3857
     return [
         {"role": "data", "filename": f"{layer_id}.tif", "media_type": CONTENT_TYPE},
-        {"role": "visual", "filename": f"{layer_id}_3857.tif", "media_type": CONTENT_TYPE},
+        *(
+            [{"role": "visual", "filename": f"{layer_id}_3857.tif", "media_type": CONTENT_TYPE}]
+            if wants_3857
+            else []
+        ),
         {
             "role": "thumbnail",
             "filename": portolan.THUMBNAIL_FILENAME,
@@ -176,6 +178,7 @@ CONVERTER = Converter(
     # (see CNGProcessingClient._layer_names).
     payload=lambda job: {
         "thumbnail": True,
+        "create3857": job.batch.create_3857 if job.batch_id else True,
         **({"tables": job.layers} if job.layers else {}),
     },
 )

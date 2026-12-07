@@ -355,6 +355,7 @@ def start_batch(
     recursive=False,
     destination=None,
     source_connection_id=None,
+    create_3857=True,
     create_vrt=False,
     vrt_name="",
     server_type_id=None,
@@ -375,8 +376,11 @@ def start_batch(
     The folder is read again, so what runs is what's in the bucket now.
     Every layer becomes a QUEUED job; a layer whose folder exists is
     skipped, replaced or - `stop` - fails when its turn comes, per
-    `on_exists`. `create_vrt` also publishes, once they are done, a VRT
-    collection `vrt_name` of the GeoTIFFs that were converted (see apps.s3.bulk_vrt).
+    `on_exists`. `create_3857` (default on) also produces each GeoTIFF's
+    EPSG:3857 reprojection, needed to view it in Map Explorer; off saves
+    conversion time for tifs that don't need that there. `create_vrt` also
+    publishes, once they are done, a VRT collection `vrt_name` of the
+    GeoTIFFs that were converted (see apps.s3.bulk_vrt).
     Raises ValueError for what can't be started: CloudNativeGIS
     not configured, no server type picked on demand, a bad N or
     policy, a file that isn't in the folder or isn't a layer, nothing
@@ -434,6 +438,7 @@ def start_batch(
         concurrency=concurrency,
         hetzner_server_id=server_type_id if on_demand else None,
         auto_destroy=bool(auto_destroy),
+        create_3857=bool(create_3857),
         create_vrt=bool(create_vrt),
         vrt_name=vrt_name.strip() if create_vrt else "",
         vrt={"state": bulk_vrt.PENDING} if create_vrt else {},

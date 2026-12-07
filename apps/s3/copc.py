@@ -20,7 +20,7 @@ SUFFIXES = (".las", ".laz")
 LAS_MAGIC = b"LASF"
 
 
-def assets_for(layer_id):
+def assets_for(layer_id, _job=None):
     """A point cloud's files: its COPC (data) and thumbnail.
 
     The COPC is its own visual: the preview reads its octree directly.

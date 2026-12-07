@@ -71,6 +71,13 @@ def test_plan_layers_names_a_tiff_after_its_upload():
     ]
 
 
+def test_plan_layers_omits_visual_when_the_batch_turned_3857_off():
+    job = Mock(source_name="my raster.tif", layers=None, batch_id="b1")
+    job.batch.create_3857 = False
+    [layer] = cng_lite.plan_layers(job, [None], assets_for)
+    assert [a["role"] for a in layer["assets"]] == ["data", "thumbnail"]
+
+
 def test_plan_layers_names_a_geopackages_rasters_after_their_tables():
     job = Mock(source_name="data.gpkg", layers=["roads", "rivers"])
     layers = cng_lite.plan_layers(job, job.layers, assets_for)
@@ -316,6 +323,7 @@ def test_cog_conversion_pipeline(cog_job, settings, outcome):
     assert cog_job.progress == 100
     [payload] = submitted
     assert payload["thumbnail"] is True
+    assert payload["create3857"] is True
     [spec] = payload["uploads"]
     # Every layer gets its own Portolan folder ("folder/raster/"): the
     # original-CRS COG and the EPSG:3857 one land there together.

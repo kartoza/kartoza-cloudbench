@@ -45,7 +45,7 @@ VECTOR_FILE_TYPES = {
 }
 
 
-def assets_for(layer_id):
+def assets_for(layer_id, _job=None):
     """A vector layer's files: its GeoParquet (data), PMTiles (visual), thumbnail."""
     return [
         {"role": "data", "filename": f"{layer_id}.parquet", "media_type": PARQUET_CONTENT_TYPE},

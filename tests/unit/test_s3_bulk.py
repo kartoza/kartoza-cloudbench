@@ -1444,6 +1444,27 @@ def test_a_vrt_needs_two_rasters_and_a_name(owner, connection, s3, manual, files
     assert CngLiteBatch.objects.count() == 0
 
 
+# -- the EPSG:3857 reprojection of a batch's GeoTIFFs ------------------------------------
+
+
+@pytest.mark.django_db
+def test_a_batch_creates_3857_by_default(owner, connection, s3, manual):
+    seed(s3, ["a.tif"])
+
+    batch = start(owner, connection, ["a.tif"])
+
+    assert batch.create_3857 is True
+
+
+@pytest.mark.django_db
+def test_a_batch_can_turn_off_3857(owner, connection, s3, manual):
+    seed(s3, ["a.tif"])
+
+    batch = start(owner, connection, ["a.tif"], create_3857=False)
+
+    assert batch.create_3857 is False
+
+
 # -- on-demand servers -------------------------------------------------------------------
 
 

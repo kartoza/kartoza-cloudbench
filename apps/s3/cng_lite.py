@@ -421,7 +421,7 @@ class Converter:
 
     # cng-lite endpoint the job is submitted to.
     endpoint: str
-    # assets_for(layer_id) -> [{role, filename, media_type}]: a layer's files.
+    # assets_for(layer_id, job) -> [{role, filename, media_type}]: a layer's files.
     assets_for: Callable
     # pick_layers(inspection) -> [name]: which of a GeoPackage's contents
     # (CloudNativeGIS's /gpkg/layers report) this kind converts.
@@ -449,7 +449,7 @@ def plan_layers(job, names, assets_for):
                 "name": name,
                 "layer_id": layer_id,
                 "title": portolan.prettify(title_stem),
-                "assets": assets_for(layer_id),
+                "assets": assets_for(layer_id, job),
             }
         )
     return layers
