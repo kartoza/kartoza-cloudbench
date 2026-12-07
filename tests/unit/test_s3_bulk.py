@@ -1444,6 +1444,73 @@ def test_a_vrt_needs_two_rasters_and_a_name(owner, connection, s3, manual, files
     assert CngLiteBatch.objects.count() == 0
 
 
+# -- one raster dataset instead of one collection per tile -------------------------------
+
+
+@pytest.mark.django_db
+def test_two_rasters_into_one_folder_form_a_dataset_instead_of_a_vrt(owner, connection, s3, manual):
+    seed(s3, ["a.tif", "b.tif"])
+
+    batch = start(
+        owner,
+        connection,
+        ["a.tif", "b.tif"],
+        destination="folder",
+        destination_prefix="out/",
+        create_vrt=True,
+        vrt_name="ignored",
+    )
+
+    assert batch.raster_dataset == {"state": "pending"}
+    # The dataset's own VRT replaces create_vrt's: asking for both doesn't make two.
+    assert (batch.create_vrt, batch.vrt, batch.vrt_name) == (False, {}, "")
+
+
+@pytest.mark.django_db
+def test_root_also_forms_a_dataset_in_an_automatically_named_folder(owner, connection, s3, manual):
+    seed(s3, ["a.tif", "b.tif"])
+
+    # "root" is the dialog's default: the bucket's top level can't hold a
+    # dataset's shared files for more than one batch, so it's promoted to
+    # "folder", named after the source folder (not sharing its name, which
+    # would collide with the originals still there).
+    batch = start(owner, connection, ["a.tif", "b.tif"], destination="root")
+
+    assert batch.raster_dataset == {"state": "pending"}
+    assert batch.destination_prefix == "incoming-dataset/"
+
+
+@pytest.mark.django_db
+def test_beside_doesnt_form_a_dataset(owner, connection, s3, manual):
+    seed(s3, ["a.tif", "b.tif"])
+
+    batch = start(owner, connection, ["a.tif", "b.tif"], destination="beside")
+
+    assert batch.raster_dataset == {}
+
+
+@pytest.mark.django_db
+def test_root_promotion_moves_every_chosen_file_into_the_dataset_folder(
+    owner, connection, s3, manual
+):
+    seed(s3, ["a.tif", "b.tif", "c.zip"])
+
+    batch = start(owner, connection, ["a.tif", "b.tif", "c.zip"], destination="root")
+
+    # Not just the rasters: the whole batch's output moves together, rather
+    # than some of it landing in the new folder and some flat at the root.
+    assert batch.jobs.get(source_name="c.zip").output_key == "incoming-dataset/c.pmtiles"
+
+
+@pytest.mark.django_db
+def test_one_raster_doesnt_form_a_dataset(owner, connection, s3, manual):
+    seed(s3, ["a.tif"])
+
+    batch = start(owner, connection, ["a.tif"], destination="folder", destination_prefix="out/")
+
+    assert batch.raster_dataset == {}
+
+
 # -- the EPSG:3857 reprojection of a batch's GeoTIFFs ------------------------------------
 
 

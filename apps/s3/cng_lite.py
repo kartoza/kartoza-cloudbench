@@ -27,7 +27,7 @@ from django.utils import timezone
 
 from apps.core.retry import retry_if_locked, retry_transient_request
 
-from . import direct_upload, portolan
+from . import direct_upload, portolan, portolan_mosaic
 from .client import get_s3_client
 from .geopackage import is_geopackage
 from .models import (
@@ -847,6 +847,9 @@ class CNGProcessingClient:
                 progress=90 + round(7 * index / len(layers)),
                 message=f"Writing the catalog entry: {layer['title']}",
             )
+            if job.kind == "cog" and job.batch_id and job.batch.raster_dataset:
+                self.publish_dataset_tile(layer, data_assets, info)
+                continue
             portolan.finalize_layer(
                 self.s3_client,
                 folder=layer["folder"],
@@ -870,6 +873,35 @@ class CNGProcessingClient:
                 parent_description=parent_description,
             )
         self.complete(layers, output_keys, output_size)
+
+    def publish_dataset_tile(self, layer, data_assets, info):
+        """Write one raster dataset tile's own STAC item"""
+        role = {asset["role"]: asset for asset in data_assets}
+        completed_at = self.job.completed_at or self.job.created_at
+        tile = {
+            "id": layer["layer_id"],
+            "title": layer["title"],
+            "datetime": completed_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "bbox": portolan.wgs84_bbox((info or {}).get("bbox")),
+            "data": {
+                "filename": role["data"]["filename"],
+                "file": role["data"]["file"],
+            },
+        }
+        if "visual" in role:
+            tile["visual"] = {
+                "filename": role["visual"]["filename"],
+                "file": role["visual"]["file"],
+            }
+        dataset_folder = PurePosixPath(layer["folder"]).parent.as_posix()
+        item = portolan_mosaic.build_item_json(
+            folder="" if dataset_folder == "." else dataset_folder, tile=tile
+        )
+        self.s3_client.put_object(
+            key=f"{layer['folder']}/{layer['layer_id']}.json",
+            body=portolan_mosaic.dumps(item),
+            content_type=portolan_mosaic.ITEM_MEDIA_TYPE,
+        )
 
     def complete(self, layers, output_keys, output_size):
         """Mark the job completed, recording any layers/tables cng-lite skipped.
