@@ -133,7 +133,9 @@ class S3BulkStartView(APIView):
         {prefix, files: [keys from the preview], concurrency, license,
         licenseUrl, destination: "beside" | "root" | "folder", destinationPrefix,
         onExists: "skip" | "replace" | "stop", recursive, sourceConnectionId,
-        createVrt, vrtName, serverTypeId, autoDestroy}. `createVrt` also publishes
+        create3857, createVrt, vrtName, serverTypeId, autoDestroy}. `create3857`
+        (default true) also produces each GeoTIFF's EPSG:3857 reprojection,
+        needed to view it in Map Explorer. `createVrt` also publishes
         a VRT collection `vrtName` of the converted GeoTIFFs (see apps.s3.bulk_vrt).
         On demand, `concurrency` is the number of servers started, as `serverTypeId`
         (required), deleted when done unless `autoDestroy` is "false".
@@ -166,6 +168,7 @@ class S3BulkStartView(APIView):
                 on_exists=str(data.get("onExists") or CngLiteBatch.OnExists.SKIP),
                 recursive=bool(data.get("recursive")),
                 source_connection_id=source_id,
+                create_3857=bool(data.get("create3857", True)),
                 create_vrt=bool(data.get("createVrt")),
                 vrt_name=str(data.get("vrtName") or ""),
                 server_type_id=_requested_server_type_id(data),

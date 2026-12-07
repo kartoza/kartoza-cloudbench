@@ -54,6 +54,9 @@ export interface BulkOptions {
   // The connection whose bucket the folder is in; the same as the one the layers go to
   // (the default) when it is in their own.
   sourceConnectionId?: string
+  // Also produce each GeoTIFF's EPSG:3857 reprojection, needed to view it in Map
+  // Explorer. On by default; off saves conversion time for tifs that don't need that.
+  create3857?: boolean
   // Also publish a VRT collection `vrtName` of the converted GeoTIFFs (two or more).
   createVrt?: boolean
   vrtName?: string

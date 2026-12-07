@@ -162,6 +162,7 @@ describe('BulkUploadDialog', () => {
       onExists: 'skip',
       concurrency: 2,
       sourceConnectionId: 'c1',
+      create3857: true,
       createVrt: false,
       vrtName: '',
     })
@@ -252,6 +253,26 @@ describe('BulkUploadDialog', () => {
     await screen.findByText(/3 layers found/)
 
     expect(screen.queryByLabelText(/Also publish a VRT/)).not.toBeInTheDocument()
+  })
+
+  it('offers a Web Mercator COG for any GeoTIFF, checked by default', async () => {
+    renderDialog({ connectionId: 'c1', prefix: 'incoming' })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(/3 layers found/)
+
+    expect(screen.getByLabelText(/Create a Web Mercator \(EPSG:3857\) copy of each GeoTIFF/)).toBeChecked()
+  })
+
+  it('leaves the Web Mercator COG out when unticked', async () => {
+    renderDialog({ connectionId: 'c1', prefix: 'incoming' })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(/3 layers found/)
+
+    act(() => screen.getByLabelText(/Create a Web Mercator \(EPSG:3857\) copy of each GeoTIFF/).click())
+    fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))
+
+    await screen.findByText('3 of 3 · Progress')
+    expect(api.startBulk).toHaveBeenCalledWith('c1', expect.objectContaining({ create3857: false }))
   })
 
   it('shows how the VRT is getting on, in the progress', async () => {

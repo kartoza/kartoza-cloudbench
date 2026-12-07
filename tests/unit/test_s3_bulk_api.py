@@ -399,6 +399,22 @@ def test_a_vrt_of_fewer_than_two_rasters_is_a_400(api, connection, s3):
     assert "at least two GeoTIFFs" in response.json()["error"]
 
 
+@pytest.mark.django_db
+def test_create_3857_defaults_to_true(api, connection, s3):
+    started = start(api, connection)
+
+    assert started.status_code == 202
+    assert CngLiteBatch.objects.get().create_3857 is True
+
+
+@pytest.mark.django_db
+def test_create_3857_can_be_turned_off(api, connection, s3):
+    started = start(api, connection, create3857=False)
+
+    assert started.status_code == 202
+    assert CngLiteBatch.objects.get().create_3857 is False
+
+
 @pytest.fixture
 def on_demand(settings):
     settings.CLOUDNATIVEGIS_ON_DEMAND = True
