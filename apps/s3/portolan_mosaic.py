@@ -182,8 +182,7 @@ def write_item_mirror(items: list[dict[str, Any]], destination: Path) -> None:
     assets_type = ", ".join(f'"{key}" {asset_type}' for key in asset_keys)
     con = duckdb.connect()
     try:
-        con.execute(
-            f"""
+        con.execute(f"""
             CREATE TABLE items (
                 sort_key UBIGINT,
                 type VARCHAR,
@@ -198,8 +197,7 @@ def write_item_mirror(items: list[dict[str, Any]], destination: Path) -> None:
                 assets STRUCT({assets_type}),
                 collection VARCHAR
             )
-            """
-        )
+            """)
         rows = []
         for item in items:
             west, south, east, north = item["bbox"]
@@ -259,8 +257,7 @@ def write_item_mirror(items: list[dict[str, Any]], destination: Path) -> None:
         def literal(document: dict) -> str:
             return "'" + json.dumps(document).replace("'", "''") + "'"
 
-        con.execute(
-            f"""
+        con.execute(f"""
             COPY (SELECT * EXCLUDE (sort_key) FROM items ORDER BY sort_key)
             TO '{str(destination).replace("'", "''")}' (
                 FORMAT parquet,
@@ -268,8 +265,7 @@ def write_item_mirror(items: list[dict[str, Any]], destination: Path) -> None:
                 ROW_GROUP_SIZE 100000,
                 KV_METADATA {{geo: {literal(geo)}, "stac-geoparquet": {literal(stac_geoparquet)}}}
             )
-            """
-        )
+            """)
     finally:
         con.close()
 

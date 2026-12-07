@@ -90,7 +90,7 @@ dev = [
     "responses>=0.25",  # Mock HTTP responses
     "textual-dev>=1.5",  # Textual testing utilities
     # Code quality
-    "black>=24.3",
+    "black==26.5.1",  # pinned: an unpinned black drifts its stable style over releases
     "ruff>=0.4",
     "mypy>=1.10",
     "pre-commit>=3.7",

@@ -47,7 +47,7 @@ jobs:
 
       - name: Run linting
         run: |
-          pip install ruff black
+          pip install ruff "black==26.5.1"
           ruff check .
           black --check .
 
