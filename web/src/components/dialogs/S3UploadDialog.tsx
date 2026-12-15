@@ -534,19 +534,34 @@ export default function S3UploadDialog() {
     // A GeoPackage going through cng-lite is inspected first — it may
     // hold vector layers (-> PMTiles), raster tables (-> COG), or both;
     // only inspecting it tells us which, so the format picked so far is
-    // just a guess. Stage it and have CloudNativeGIS read what it actually
-    // contains — asynchronous (it may need its own server provisioned
-    // first), so the result is picked up by polling below, not here.
+    // just a guess. Send it in chunks (a GeoPackage can be multiple GB —
+    // one request risks a worker/proxy timeout), then have CloudNativeGIS
     if (isGpkgFile && convertToCloudNative && cngLiteConnected) {
-      setIsInspecting(true)
+      setIsUploading(true)
+      setUploadProgress(0)
       setUploadResult(null)
       try {
-        const { jobId } = await api.inspectGeoPackage(
-          connectionId, selectedFile, customKey || undefined, license, requestedLicenseUrl, replace,
+        const totalBytes = selectedFile.size
+        const { sessionId, totalChunks } = await api.initUploadSession(
+          '', '', selectedFile.name, totalBytes, api.CHUNK_SIZE
+        )
+        for (let i = 0; i < totalChunks; i++) {
+          const start = i * api.CHUNK_SIZE
+          const end = Math.min(start + api.CHUNK_SIZE, totalBytes)
+          const chunk = selectedFile.slice(start, end)
+          await api.uploadChunk(sessionId, i, chunk, (pct) => {
+            setUploadProgress(Math.round(((i + pct / 100) / totalChunks) * 100))
+          })
+        }
+        setIsUploading(false)
+        setIsInspecting(true)
+        const { jobId } = await api.completeGeoPackageInspection(
+          sessionId, connectionId, customKey || undefined, license, requestedLicenseUrl, replace,
           requestedServerTypeId, requestedAutoDestroy, requestedInstanceServerId
         )
         setGpkgJobId(jobId)
       } catch (err) {
+        setIsUploading(false)
         setIsInspecting(false)
         toast({
           title: 'Could not read GeoPackage',

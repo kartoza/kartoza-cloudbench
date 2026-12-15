@@ -152,6 +152,11 @@ urlpatterns = [
         name="s3-gpkg-inspect",
     ),
     path(
+        "s3/gpkg/inspect-complete/<str:conn_id>",
+        views.S3GeoPackageInspectCompleteView.as_view(),
+        name="s3-gpkg-inspect-complete",
+    ),
+    path(
         "s3/gpkg/convert/<str:job_id>",
         views.S3GeoPackageConvertView.as_view(),
         name="s3-gpkg-convert",

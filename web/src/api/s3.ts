@@ -355,6 +355,37 @@ export async function inspectGeoPackage(
   return handleResponse(response)
 }
 
+export async function completeGeoPackageInspection(
+  sessionId: string,
+  connectionId: string,
+  key?: string,
+  license?: string,
+  licenseUrl?: string,
+  replace?: boolean,
+  serverTypeId?: number,
+  autoDestroy?: boolean,
+  instanceServerId?: string
+): Promise<{ jobId: string; key: string }> {
+  const response = await fetch(
+    `${API_BASE}/s3/gpkg/inspect-complete/${encodeURIComponent(connectionId)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId,
+        key,
+        license,
+        licenseUrl,
+        replace,
+        serverTypeId,
+        autoDestroy,
+        instanceServerId,
+      }),
+    }
+  )
+  return handleResponse(response)
+}
+
 // Convert an inspected GeoPackage's chosen vector layers (-> PMTiles +
 // GeoParquet) and raster tables (-> COG) together, into one layer group.
 // Both kinds start their own job, run one after the other: see
