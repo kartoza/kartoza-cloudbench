@@ -12,18 +12,20 @@ import contextlib
 import json
 import mimetypes
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 import duckdb
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.files import File
 from django.core.validators import URLValidator, validate_email
 from django.db.models import Q
 from django.http import StreamingHttpResponse
@@ -35,6 +37,7 @@ from rest_framework.views import APIView
 
 from apps.core.geohosting import GeoHostingClient, GeoHostingError
 from apps.core.sso_auth import QueryTokenAuthentication, SignedSSOTokenAuthentication
+from apps.upload.views import _assemble_file, _get_session
 
 from . import layer_groups, portolan, portolan_verify
 from .client import S3Client, S3ClientManager, get_s3_client
@@ -1533,6 +1536,58 @@ class S3GeoPackageInspectView(APIView):
             return _target_exists_response(exc)
         except ValueError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {"jobId": str(job.id), "key": job.output_key}, status=status.HTTP_202_ACCEPTED
+        )
+
+
+class S3GeoPackageInspectCompleteView(APIView):
+    """Finish a chunked GeoPackage upload: assemble it and start reading it."""
+
+    def post(self, request, conn_id):
+        session_id = request.data.get("sessionId")
+        if not session_id:
+            return Response({"error": "sessionId is required"}, status=status.HTTP_400_BAD_REQUEST)
+        session = _get_session(session_id)
+        if not session:
+            return Response({"error": "Upload session not found"}, status=status.HTTP_404_NOT_FOUND)
+        if not session.is_complete():
+            missing = session.total_chunks - len(session.received_chunks)
+            return Response(
+                {"error": f"Upload incomplete. Missing {missing} chunks."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        key = request.data.get("key", session.filename)
+        license_id, license_url = _requested_license(request.data)
+        if license_url is None:
+            return Response(
+                {"error": "License URL must be a valid http(s) URL"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            file_path = _assemble_file(session)
+            with open(file_path, "rb") as fh:
+                job = inspect_geopackage(
+                    File(fh, name=session.filename),
+                    key,
+                    conn_id,
+                    request.user,
+                    license_id,
+                    license_url,
+                    replace=_wants_replace(request.data),
+                    **_requested_server(request.data, request.user),
+                )
+        except TargetExists as exc:
+            return _target_exists_response(exc)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except Exception as e:
+            return Response(
+                {"error": f"Failed to assemble upload: {str(e)}"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        finally:
+            shutil.rmtree(Path(session.upload_dir), ignore_errors=True)
         return Response(
             {"jobId": str(job.id), "key": job.output_key}, status=status.HTTP_202_ACCEPTED
         )

@@ -11,9 +11,12 @@ const api = vi.hoisted(() => ({
   uploadToS3: vi.fn(),
   uploadMosaic: vi.fn(),
   getConversionJob: vi.fn(),
-  inspectGeoPackage: vi.fn(),
+  initUploadSession: vi.fn(),
+  uploadChunk: vi.fn(),
+  completeGeoPackageInspection: vi.fn(),
   convertGeoPackage: vi.fn(),
   cancelGeoPackageInspection: vi.fn(),
+  CHUNK_SIZE: 5 * 1024 * 1024,
 }))
 vi.mock('../../api', () => api)
 
@@ -44,7 +47,9 @@ describe('S3UploadDialog', () => {
   })
 
   beforeEach(() => {
-    Object.values(api).forEach((fn) => fn.mockReset())
+    Object.values(api).forEach((fn) => {
+      if (typeof fn === 'function' && 'mockReset' in fn) fn.mockReset()
+    })
     api.getConversionToolStatus.mockResolvedValue({ cloudnativegis: { available: true } })
     api.checkPortolanTarget.mockResolvedValue({ exists: false })
     api.uploadToS3.mockResolvedValue({ success: true, message: 'Accepted', conversionJobId: 'job-1' })
