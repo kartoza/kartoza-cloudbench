@@ -82,6 +82,15 @@ def test_completes_a_chunked_geopackage_upload(settings, tmp_path, api, connecti
     settings.CLOUDNATIVEGIS_URL = "http://cloudnativegis"
     session_id = upload_in_chunks(api)
     client = bucket_with()  # target folder is new
+    # upload_fileobj reads the file during the call, same as the real S3
+    # client would - by the time the view returns, its own `with open(...)`
+    # has already closed the file, so capture the bytes now, not after.
+    uploaded = {}
+
+    def fake_upload_fileobj(fileobj, *args, **kwargs):
+        uploaded["data"] = fileobj.read()
+
+    client.client.upload_fileobj.side_effect = fake_upload_fileobj
     with (
         patch("apps.s3.pmtiles.get_s3_client", return_value=client),
         patch("apps.s3.pmtiles.threading.Thread"),
@@ -95,8 +104,7 @@ def test_completes_a_chunked_geopackage_upload(settings, tmp_path, api, connecti
     job = CngLiteJob.objects.get(pk=response.json()["jobId"])
     assert job.source_name == "castelo-branco.gpkg"
     # The whole file reached S3 - nothing was lost reassembling the chunks.
-    uploaded = client.client.upload_fileobj.call_args.args[0]
-    assert uploaded.read() == GPKG_BYTES
+    assert uploaded["data"] == GPKG_BYTES
     # The chunked-upload session's own local copy is cleaned up once staged.
     session = UploadSession.objects.get(session_id=session_id)
     assert not Path(session.upload_dir).exists()
