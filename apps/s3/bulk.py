@@ -384,7 +384,12 @@ def start_batch(
     Raises ValueError for what can't be started: CloudNativeGIS
     not configured, no server type picked on demand, a bad N or
     policy, a file that isn't in the folder or isn't a layer, nothing
-    chosen, or a batch of this user's already running.
+    chosen, or a batch of this user's already running. 2+ GeoTIFFs chosen
+    for one "folder" destination become one dataset, not one collection
+    each (see CngLiteBatch.raster_dataset); "root" becomes "folder" too,
+    into an automatically named one, since the bucket's top level itself
+    can't hold a dataset's shared files for more than one batch.
+    `create_vrt` is then ignored, the dataset's own VRT replacing it.
     """
     if not CngLiteJob.is_valid():
         raise ValueError("CloudNativeGIS is not configured.")
@@ -405,6 +410,12 @@ def start_batch(
     s3_client, source_client = _clients(user, connection_id, source_connection_id)
     source_id = _source_connection_id(connection_id, source_connection_id)
     mode, destination_prefix = destination_mode(destination, destination_prefix)
+    if mode == "root" and (
+        sum(classify(key)[0] == cog.KIND for key in dict.fromkeys(files)) >= bulk_vrt.MIN_RASTERS
+    ):
+        mode = "folder"
+        source_name = PurePosixPath(prefix.rstrip("/")).name or "rasters"
+        destination_prefix = f"{portolan.sanitize_layer_id(source_name)}-dataset/"
     entries, _truncated = _entries(
         source_client, s3_client, prefix, mode, destination_prefix, recursive
     )
@@ -419,9 +430,13 @@ def start_batch(
         chosen.append(entry)
     if not chosen:
         raise ValueError("Select at least one layer.")
-    if create_vrt:
+    raster_count = sum(entry["kind"] == cog.KIND for entry in chosen)
+    forms_dataset = mode == "folder" and raster_count >= bulk_vrt.MIN_RASTERS
+    if forms_dataset:
+        create_vrt = False
+    elif create_vrt:
         bulk_vrt.vrt_id(vrt_name)
-        if sum(entry["kind"] == bulk_vrt.KIND for entry in chosen) < bulk_vrt.MIN_RASTERS:
+        if raster_count < bulk_vrt.MIN_RASTERS:
             raise ValueError("A VRT needs at least two GeoTIFFs: choose two or more.")
 
     license_id = portolan.normalize_license(license_id)
@@ -442,6 +457,7 @@ def start_batch(
         create_vrt=bool(create_vrt),
         vrt_name=vrt_name.strip() if create_vrt else "",
         vrt={"state": bulk_vrt.PENDING} if create_vrt else {},
+        raster_dataset={"state": bulk_vrt.PENDING} if forms_dataset else {},
     )
     skipped = []
     for entry in chosen:
@@ -555,6 +571,7 @@ def step_batch(batch_id):
     ).exists():
         return True
     if batch.status == CngLiteBatch.Status.RUNNING:
+        _publish_raster_dataset(batch)
         _publish_vrt(batch)
     if batch.on_demand and bulk_servers.stopping(batch):
         return True
@@ -610,6 +627,30 @@ def _publish_vrt(batch):
         logger.exception("Bulk upload %s: couldn't build its VRT", batch.id)
         state = {"state": bulk_vrt.FAILED, "message": f"Couldn't build the VRT: {exc}"}
     CngLiteBatch.objects.filter(pk=batch.pk).update(vrt=state, updated_at=timezone.now())
+
+
+def _publish_raster_dataset(batch):
+    """Build the batch's raster dataset collection, once its tiles are all over.
+
+    Claimed by whoever sets it `building`, so it is built once; whatever
+    goes wrong is the dataset's alone - a tile that failed just isn't in it.
+    """
+    if batch.raster_dataset.get("state") != bulk_vrt.PENDING:
+        return
+    claimed = CngLiteBatch.objects.filter(
+        pk=batch.pk, raster_dataset__state=bulk_vrt.PENDING
+    ).update(
+        raster_dataset={"state": bulk_vrt.BUILDING, "message": "Building the dataset"},
+        updated_at=timezone.now(),
+    )
+    if not claimed:
+        return
+    try:
+        state = bulk_vrt.publish_raster_dataset(batch)
+    except Exception as exc:
+        logger.exception("Bulk upload %s: couldn't build its raster dataset", batch.id)
+        state = {"state": bulk_vrt.FAILED, "message": f"Couldn't build the dataset: {exc}"}
+    CngLiteBatch.objects.filter(pk=batch.pk).update(raster_dataset=state, updated_at=timezone.now())
 
 
 def _cancel_queued(jobs, message):
@@ -745,8 +786,9 @@ def _requeue_and_run(batch, jobs):
     CngLiteBatch.objects.filter(pk=batch.pk).update(
         status=CngLiteBatch.Status.RUNNING,
         completed_at=None,
-        # The layers queued again belong in the VRT too: build it again.
+        # The layers queued again belong in the VRT/dataset too: build it again.
         vrt={"state": bulk_vrt.PENDING} if batch.create_vrt else {},
+        raster_dataset={"state": bulk_vrt.PENDING} if batch.raster_dataset else {},
         updated_at=timezone.now(),
     )
     batch.refresh_from_db()
@@ -864,5 +906,9 @@ def resume_batches():
         if batch.vrt.get("state") == bulk_vrt.BUILDING:
             # Interrupted partway: nothing else is building it now.
             CngLiteBatch.objects.filter(pk=batch.pk).update(vrt={"state": bulk_vrt.PENDING})
+        if batch.raster_dataset.get("state") == bulk_vrt.BUILDING:
+            CngLiteBatch.objects.filter(pk=batch.pk).update(
+                raster_dataset={"state": bulk_vrt.PENDING}
+            )
         run_batch(batch.id)
     return len(batches)

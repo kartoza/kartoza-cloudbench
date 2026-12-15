@@ -79,6 +79,7 @@ class CngLiteBatch(models.Model):
     create_vrt = models.BooleanField(default=False)
     vrt_name = models.CharField(max_length=255, blank=True, default="")
     vrt = models.JSONField(default=dict, blank=True)
+    raster_dataset = models.JSONField(default=dict, blank=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.RUNNING)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -146,6 +147,7 @@ class CngLiteBatch(models.Model):
             "concurrency": self.concurrency,
             "onExists": self.on_exists,
             "vrt": self.vrt if self.create_vrt else None,
+            "rasterDataset": self.raster_dataset or None,
             "servers": self.servers_summary(),
             "createdAt": self.created_at.isoformat(),
             "completedAt": self.completed_at.isoformat() if self.completed_at else None,

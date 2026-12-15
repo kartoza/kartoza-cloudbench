@@ -1,6 +1,7 @@
 """A bulk upload's VRT collection of its converted GeoTIFFs (apps.s3.bulk_vrt)."""
 
 import io
+import json
 import shutil
 import subprocess
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from apps.s3 import bulk, bulk_vrt, portolan
+from apps.s3 import bulk, bulk_vrt, portolan, portolan_mosaic
 from apps.s3.models import CngLiteBatch, CngLiteJob, CngLiteJobStatus, S3Connection
 from tests.unit.fake_s3 import FakeS3
 
@@ -500,3 +501,144 @@ def test_a_batch_without_a_vrt_has_none(owner, connection):
     batch = CngLiteBatch.objects.create(owner=owner, connection=connection, source_prefix="x/")
 
     assert batch.to_dict()["vrt"] is None
+
+
+# -- one raster dataset instead of one collection per tile (apps.s3.bulk_vrt.publish_raster_dataset) --
+
+DATASET_FOLDER = "incoming/scenario"
+
+
+@pytest.fixture
+def tile_batch(owner, connection):
+    return CngLiteBatch.objects.create(
+        owner=owner,
+        connection=connection,
+        source_prefix="incoming/",
+        destination_prefix=f"{DATASET_FOLDER}/",
+        license="CC-BY-4.0",
+        raster_dataset={"state": "pending"},
+    )
+
+
+def convert_tile(batch, s3, scratch, name, dataset_folder=DATASET_FOLDER, **cog):
+    """Publish `name` as a raster dataset tile would: its own files, and its own STAC item -
+    nested one level under `dataset_folder`, no collection of its own (contrast `convert`).
+    """
+    folder = f"{dataset_folder}/{name}"
+    job = convert(batch, s3, scratch, name, folder=folder, **cog)
+    tile = {
+        "id": name,
+        "title": portolan.prettify(name),
+        "datetime": job.created_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "bbox": [1.0, 2.0, 3.0, 4.0],
+        "data": {
+            "filename": f"{name}.tif",
+            "file": portolan.file_of(s3.objects[f"{folder}/{name}.tif"]),
+        },
+    }
+    item = portolan_mosaic.build_item_json(folder=dataset_folder, tile=tile)
+    s3.put_object(
+        f"{folder}/{name}.json",
+        portolan_mosaic.dumps(item),
+        content_type=portolan_mosaic.ITEM_MEDIA_TYPE,
+    )
+    return job
+
+
+@pytest.mark.django_db
+def test_the_dataset_covers_every_tile_with_one_item_each(tile_batch, s3, scratch):
+    for index, name in enumerate(["a", "b", "c"]):
+        convert_tile(tile_batch, s3, scratch, name, west=300000 + index * 1000)
+
+    state = bulk_vrt.publish_raster_dataset(tile_batch)
+
+    assert state["state"] == "done", state.get("message")
+    assert (state["folder"], state["key"], state["count"]) == (
+        DATASET_FOLDER,
+        f"{DATASET_FOLDER}/collection.json",
+        3,
+    )
+    collection = s3.json(f"{DATASET_FOLDER}/collection.json")
+    items = [link["href"] for link in collection["links"] if link["rel"] == "item"]
+    assert items == ["./a/a.json", "./b/b.json", "./c/c.json"]
+    # No per-tile collection of its own: each tile only has its item and its files.
+    for name in ("a", "b", "c"):
+        assert f"{DATASET_FOLDER}/{name}/collection.json" not in s3.objects
+    assert (
+        collection["assets"]["mosaic-vrt"]["href"] == f"./{DATASET_FOLDER.rsplit('/', 1)[-1]}.vrt"
+    )
+    assert collection["assets"]["style-default"]["href"] == "./styles/default.json"
+    assert "visual" not in collection["assets"]  # no pixels are merged
+    assert collection["assets"]["items"]["href"] == "./items.parquet"
+    # No pixels are merged, so the first tile's own thumbnail stands in for the dataset's.
+    assert collection["assets"]["thumbnail"]["href"] == "./thumbnail.png"
+    assert (
+        s3.objects[f"{DATASET_FOLDER}/thumbnail.png"]
+        == s3.objects[f"{DATASET_FOLDER}/a/thumbnail.png"]
+    )
+    style = s3.json(f"{DATASET_FOLDER}/styles/default.json")
+    assert "a/a.tif" in json.dumps(style)  # the first tile is the style's representative
+    assert f"{DATASET_FOLDER}/items.parquet" in s3.objects
+    vrt = s3.objects[f"{DATASET_FOLDER}/{DATASET_FOLDER.rsplit('/', 1)[-1]}.vrt"].decode()
+    assert all(f"{name}/{name}.tif" in vrt for name in ("a", "b", "c"))
+
+
+@pytest.mark.django_db
+def test_a_failed_tile_is_excluded_not_fatal(tile_batch, s3, scratch):
+    convert_tile(tile_batch, s3, scratch, "a", west=300000)
+    convert_tile(tile_batch, s3, scratch, "b", west=301000)
+    failed = convert_tile(tile_batch, s3, scratch, "c", west=302000)
+    failed.status = Status.FAILED
+    failed.save()
+
+    state = bulk_vrt.publish_raster_dataset(tile_batch)
+
+    assert (state["state"], state["count"]) == ("done", 2)
+    links = [
+        link["href"]
+        for link in s3.json(f"{DATASET_FOLDER}/collection.json")["links"]
+        if link["rel"] == "item"
+    ]
+    assert links == ["./a/a.json", "./b/b.json"]
+
+
+@pytest.mark.django_db
+def test_nothing_converted_fails_the_dataset(tile_batch):
+    state = bulk_vrt.publish_raster_dataset(tile_batch)
+
+    assert state["state"] == "failed"
+
+
+@pytest.mark.django_db
+def test_one_tile_still_makes_a_one_item_dataset(tile_batch, s3, scratch):
+    convert_tile(tile_batch, s3, scratch, "a", west=300000)
+
+    state = bulk_vrt.publish_raster_dataset(tile_batch)
+
+    assert (state["state"], state["count"]) == ("done", 1)
+
+
+@pytest.mark.django_db
+def test_a_dataset_folder_holding_something_else_isnt_overwritten(tile_batch, s3, scratch):
+    convert_tile(tile_batch, s3, scratch, "a", west=300000)
+    convert_tile(tile_batch, s3, scratch, "b", west=301000)
+    s3.put_object(
+        f"{DATASET_FOLDER}/collection.json", json.dumps({"links": []}), "application/json"
+    )
+
+    state = bulk_vrt.publish_raster_dataset(tile_batch)
+
+    assert state["state"] == "failed"
+    assert f"{DATASET_FOLDER}/items.parquet" not in s3.objects
+
+
+@pytest.mark.django_db
+def test_building_the_dataset_again_replaces_it(tile_batch, s3, scratch):
+    convert_tile(tile_batch, s3, scratch, "a", west=300000)
+    convert_tile(tile_batch, s3, scratch, "b", west=301000)
+    assert bulk_vrt.publish_raster_dataset(tile_batch)["state"] == "done"
+    convert_tile(tile_batch, s3, scratch, "c", west=302000)
+
+    state = bulk_vrt.publish_raster_dataset(tile_batch)
+
+    assert (state["state"], state["count"]) == ("done", 3)

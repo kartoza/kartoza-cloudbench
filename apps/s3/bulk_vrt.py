@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import posixpath
+import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -233,6 +234,42 @@ def build_vrt(s3_client, layers, folder, filename):
         )
         extents = [_bbox(headers[layer["key"]]) for layer in covered]
         return (workdir / filename).read_bytes(), covered, left_out, extents
+
+
+def _dataset_tiles(batch, s3_client):
+    """The batch's raster dataset tiles: [{folder, item}], one per completed GeoTIFF job."""
+    tiles = []
+    jobs = batch.jobs.filter(kind=KIND, status=CngLiteJobStatus.COMPLETED).order_by(
+        "created_at", "source_name"
+    )
+    for job in jobs:
+        key = _data_key(job)
+        if not key:
+            continue
+        folder = posixpath.dirname(key)
+        layer_id = posixpath.basename(folder)
+        try:
+            item = json.loads(s3_client.get_object(f"{folder}/{layer_id}.json"))
+        except Exception:
+            logger.warning("Raster dataset tile %s: couldn't read its item", folder, exc_info=True)
+            continue
+        tiles.append({"folder": folder, "item": item})
+    return tiles
+
+
+def _is_ours_dataset(s3_client, folder):
+    """Whether `folder` has no collection.json yet, or one a raster dataset made before.
+
+    Unlike `_is_ours` (the VRT's own, dedicated, otherwise-empty subfolder),
+    `folder` here is the dataset's shared folder - it already holds every
+    tile's own subfolder by the time this runs, so that alone says nothing;
+    only an unrelated collection.json already there is a problem.
+    """
+    try:
+        collection = json.loads(s3_client.get_object(f"{folder}/collection.json"))
+    except Exception:
+        return True
+    return any(link.get("rel") == "item" for link in collection.get("links", []))
 
 
 def build_collection_json(
@@ -503,4 +540,163 @@ def publish(batch):
     state["message"] = f"VRT of {len(covered)} rasters: {state['key']}"
     if left_out:
         state["message"] += f" ({len(left_out)} left out: not alike)"
+    return state
+
+
+def publish_raster_dataset(batch):
+    """Build and publish the batch's raster dataset: one collection, one STAC item per tile."""
+    if batch.connection_id is None:
+        return {"state": FAILED, "message": "The S3 connection was deleted."}
+    owner = batch.owner
+    s3_client = get_s3_client(str(batch.connection_id), owner)
+    tiles = _dataset_tiles(batch, s3_client)
+    if not tiles:
+        return {"state": FAILED, "message": "No dataset: nothing converted."}
+
+    folder = batch.destination_prefix.rstrip("/")
+    batch_folder = posixpath.dirname(folder)
+    if not _is_ours_dataset(s3_client, folder):
+        return {
+            "state": FAILED,
+            "message": f'"{folder}" already holds something else than a raster dataset.',
+        }
+
+    layers = raster_layers(batch, s3_client)
+    vrt_name = f"{posixpath.basename(folder)}.vrt"
+    body, covered, left_out, _extents = build_vrt(
+        s3_client, layers, f"{folder}/{vrt_name}", vrt_name
+    )
+    vrt = {"filename": vrt_name, "file": portolan.file_of(body)}
+    s3_client.put_object(
+        key=f"{folder}/{vrt_name}", body=body, content_type=portolan_mosaic.VRT_MEDIA_TYPE
+    )
+
+    title = portolan.prettify(posixpath.basename(folder))
+    license_id = portolan.normalize_license(batch.license)
+    license_url = batch.license_url if license_id == "other" else ""
+    items = [tile["item"] for tile in tiles]
+    collection_tiles = [
+        {
+            "id": item["id"],
+            "title": item["properties"]["title"],
+            "bbox": item["bbox"],
+            "datetime": item["properties"]["datetime"],
+        }
+        for item in items
+    ]
+    style_target = f"{collection_tiles[0]['id']}/{collection_tiles[0]['id']}.tif"
+    style = portolan_mosaic.dumps(portolan.default_style_for_cog(style_target))
+
+    # No pixels are merged for a preview, so the first tile's own thumbnail
+    # (every tile renders one, see cog.assets_for) stands in for the dataset's.
+    thumbnail = None
+    try:
+        thumbnail_body = s3_client.get_object(f"{tiles[0]['folder']}/{portolan.THUMBNAIL_FILENAME}")
+    except Exception:
+        thumbnail_body = None
+    if thumbnail_body:
+        s3_client.put_object(
+            key=f"{folder}/{portolan.THUMBNAIL_FILENAME}",
+            body=thumbnail_body,
+            content_type=portolan.THUMBNAIL_MEDIA_TYPE,
+        )
+        thumbnail = {
+            "filename": portolan.THUMBNAIL_FILENAME,
+            "file": portolan.file_of(thumbnail_body),
+        }
+
+    publish_dir = Path(tempfile.mkdtemp(dir=settings.UPLOAD_TEMP_DIR))
+    try:
+        mirror_path = publish_dir / portolan_mosaic.MIRROR_FILENAME
+        mirror = None
+        try:
+            portolan_mosaic.write_item_mirror(items, mirror_path)
+            mirror_body = mirror_path.read_bytes()
+            mirror = {"filename": mirror_path.name, "file": portolan.file_of(mirror_body)}
+            s3_client.put_object(
+                key=f"{folder}/{mirror_path.name}",
+                body=mirror_body,
+                content_type=portolan.PARQUET_MEDIA_TYPE,
+            )
+        except Exception:
+            logger.warning(
+                "Raster dataset %s: couldn't write its item mirror", folder, exc_info=True
+            )
+    finally:
+        shutil.rmtree(publish_dir, ignore_errors=True)
+
+    host = portolan.host_provider(
+        s3_client.bucket_url,
+        name=settings.PORTOLAN_HOST_NAME,
+        email=host_contact_email(batch.connection_id),
+    )
+    collection = portolan_mosaic.build_collection_json(
+        folder=folder,
+        title=title,
+        license_id=license_id,
+        license_url=license_url,
+        provider_name=_provider_name(owner),
+        host=host,
+        tiles=collection_tiles,
+        vrt=vrt,
+        visual=None,
+        thumbnail=thumbnail,
+        mirror=mirror,
+        style_file=portolan.file_of(style),
+    )
+    readme = portolan_mosaic.build_readme(
+        title=title,
+        vrt_filename=vrt_name,
+        visual_filename=None,
+        tiles=collection_tiles,
+        license_id=license_id,
+        license_url=license_url,
+        bbox=collection["extent"]["spatial"]["bbox"][0],
+        thumbnail=thumbnail is not None,
+        mirror_filename=mirror["filename"] if mirror else None,
+    )
+    agents = portolan_mosaic.build_agents_md(
+        title=title,
+        vrt_filename=vrt_name,
+        visual_filename=None,
+        tile_count=len(collection_tiles),
+        mirror_filename=mirror["filename"] if mirror else None,
+    )
+    files = [
+        ("collection.json", portolan_mosaic.dumps(collection), "application/json"),
+        ("README.md", readme.encode("utf-8"), "text/markdown"),
+        ("AGENTS.md", agents.encode("utf-8"), "text/markdown"),
+        (portolan.STYLE_KEY, style, portolan.STYLE_MEDIA_TYPE),
+    ]
+    if license_id == "other" and not license_url:
+        files.append(
+            (
+                portolan.UNSPECIFIED_LICENSE_FILE,
+                portolan.build_unspecified_license_md(title).encode("utf-8"),
+                "text/markdown",
+            )
+        )
+    for relative, content, content_type in files:
+        s3_client.put_object(key=f"{folder}/{relative}", body=content, content_type=content_type)
+    if batch_folder:
+        portolan.ensure_sub_catalog(
+            s3_client,
+            catalog_folder=batch_folder,
+            catalog_title=portolan.prettify(posixpath.basename(batch_folder)),
+            catalog_description=f"Layers from {batch.source_prefix}, uploaded via CloudBench.",
+            folder=folder,
+            title=title,
+        )
+    else:
+        portolan.ensure_root_catalog(s3_client, folder=folder, title=title)
+    state = {
+        "state": DONE,
+        "folder": folder,
+        "key": f"{folder}/collection.json",
+        "count": len(collection_tiles),
+        "leftOut": [{"name": layer["title"], "reason": reason} for layer, reason in left_out],
+    }
+    state["message"] = f"Dataset of {len(collection_tiles)} tiles: {state['key']}"
+    if len(covered) < len(layers):
+        state["message"] += f" ({len(layers) - len(covered)} left out of the VRT: not alike)"
     return state
