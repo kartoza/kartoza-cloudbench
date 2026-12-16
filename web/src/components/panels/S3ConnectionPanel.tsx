@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   VStack,
   Card,
@@ -41,8 +41,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import * as api from '../../api'
 import { useUIStore } from '../../stores/uiStore'
 import type { S3Object } from '../../types'
-import { formatFileSize, isDefaultStyleKey, isMapExplorerFormat } from '../../utils/s3ObjectFormat'
+import { formatFileSize, isStyleKey, isMapExplorerFormat } from '../../utils/s3ObjectFormat'
 import StyleJsonDialog, { type StyleJsonTarget } from '../dialogs/StyleJsonDialog'
+import { layerFolderOfStylesPrefix, uploadLayerStyle } from '../../api/mapExplorer'
 
 interface S3ConnectionPanelProps {
   connectionId: string
@@ -59,6 +60,10 @@ export default function S3ConnectionPanel({ connectionId, initialPrefix = '' }: 
   const toast = useToast()
   const [prefix, setPrefix] = useState(initialPrefix)
   const [editingStyle, setEditingStyle] = useState<StyleJsonTarget | null>(null)
+  // Browsing a layer's styles folder: its layer folder, where "Upload style" adds a style.
+  const styleLayerFolder = layerFolderOfStylesPrefix(prefix)
+  const styleFileInput = useRef<HTMLInputElement>(null)
+  const [isUploadingStyle, setIsUploadingStyle] = useState(false)
 
   // Fetch connection details
   const { data: connection, isLoading: loadingConnection } = useQuery({
@@ -126,6 +131,31 @@ export default function S3ConnectionPanel({ connectionId, initialPrefix = '' }: 
         : `Are you sure you want to delete "${displayName}"?`,
       data: { s3ConnectionId: connectionId, s3ObjectKey: object.key },
     })
+  }
+
+  const handleUploadStyle = async (file: File | undefined) => {
+    if (!file || !styleLayerFolder) return
+    setIsUploadingStyle(true)
+    try {
+      const style = await uploadLayerStyle(connectionId, styleLayerFolder, file)
+      toast({
+        title: `Style "${style.title}" added`,
+        description: `Saved as ${style.key.split('/').pop()}`,
+        status: 'success',
+        duration: 4000,
+      })
+      handleRefresh()
+    } catch (err) {
+      toast({
+        title: 'Style not uploaded',
+        description: (err as Error).message,
+        status: 'error',
+        duration: 6000,
+      })
+    } finally {
+      setIsUploadingStyle(false)
+      if (styleFileInput.current) styleFileInput.current.value = ''
+    }
   }
 
   const handleOpenInMap = (object: S3Object) => {
@@ -306,7 +336,31 @@ export default function S3ConnectionPanel({ connectionId, initialPrefix = '' }: 
                 ))}
               </HStack>
             </HStack>
-            <Badge colorScheme="orange">{objects?.length || 0}</Badge>
+            <HStack spacing={2}>
+              {styleLayerFolder && (
+                <Tooltip label="Add a MapLibre style (.json) to this layer's styles" fontSize="xs">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    colorScheme="teal"
+                    leftIcon={<FiUpload />}
+                    onClick={() => styleFileInput.current?.click()}
+                    isLoading={isUploadingStyle}
+                  >
+                    Upload style
+                  </Button>
+                </Tooltip>
+              )}
+              <Badge colorScheme="orange">{objects?.length || 0}</Badge>
+            </HStack>
+            <input
+              ref={styleFileInput}
+              type="file"
+              accept=".json,application/json"
+              hidden
+              data-testid="style-file-input"
+              onChange={(e) => handleUploadStyle(e.target.files?.[0])}
+            />
           </HStack>
 
           {loadingObjects ? (
@@ -361,7 +415,7 @@ export default function S3ConnectionPanel({ connectionId, initialPrefix = '' }: 
                               />
                             </Tooltip>
                           )}
-                          {isDefaultStyleKey(object.key) && (
+                          {isStyleKey(object.key) && (
                             <Tooltip label="Edit style" fontSize="xs">
                               <IconButton
                                 aria-label="Edit style"

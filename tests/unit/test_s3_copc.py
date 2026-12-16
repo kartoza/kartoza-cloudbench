@@ -76,7 +76,7 @@ def test_upload_starts_copc_conversion(settings, tmp_path, owner, connection):
     api.force_authenticate(user=owner)
     with (
         patch("apps.s3.copc.get_s3_client") as get_client,
-        patch("apps.s3.views.get_s3_client", get_client),
+        patch("apps.s3.views.upload.get_s3_client", get_client),
         patch("apps.s3.copc.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"

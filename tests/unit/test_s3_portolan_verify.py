@@ -167,7 +167,7 @@ def test_api_lists_layers_and_verifies_one_at_a_time(owner, connection):
     bucket = published_bucket()
     bucket.objects["roads/roads.parquet"] = b"changed"
 
-    with patch("apps.s3.views.get_s3_client", return_value=bucket):
+    with patch("apps.s3.views.verification.get_s3_client", return_value=bucket):
         layers = api.get(f"/api/s3/portolan/layers/{connection.id}").json()["layers"]
         roads = api.post(
             f"/api/s3/portolan/verify/{connection.id}", {"folder": "roads"}, format="json"
@@ -257,7 +257,7 @@ def test_api_records_checksums_once(owner, connection):
     bucket = published_bucket()
     url = f"/api/s3/portolan/record/{connection.id}"
 
-    with patch("apps.s3.views.get_s3_client", return_value=bucket):
+    with patch("apps.s3.views.verification.get_s3_client", return_value=bucket):
         first = api.post(url, {"folder": "old"}, format="json")
         again = api.post(url, {"folder": "old"}, format="json")
         no_folder = api.post(url, {}, format="json")

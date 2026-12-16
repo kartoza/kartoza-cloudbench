@@ -4,6 +4,7 @@ import { fromUrl } from 'geotiff'
 import { getS3ProxyURL } from '../../api/s3'
 import { POINTS_ONLY, POLYGONS_ONLY } from '../../utils/geometryFilters'
 import {
+  applyCogStyle,
   applyPmtilesVectorStyle,
   cogStyleFrom,
   defaultCogHash,
@@ -184,5 +185,44 @@ describe('applyPmtilesVectorStyle (#1197: lines drawn as filled shapes)', () => 
   it('counts the default circle layer as part of its layer (opacity, feature popups)', () => {
     expect(isRenderedIdFor('lyr-circle', 'lyr')).toBe(true)
     expect(isRenderedIdFor('other-circle', 'lyr')).toBe(false)
+  })
+})
+
+describe('applyCogStyle', () => {
+  it('redraws a COG with another style where it was in the layer order', () => {
+    const layers = ['basemap', 'dem', 'roads-fill']
+    const sources: Record<string, unknown> = { dem: { url: 'cog:///dem.tif' } }
+    const calls: unknown[][] = []
+    const map = {
+      getStyle: () => ({ layers: layers.map((id) => ({ id })) }),
+      getLayer: (id: string) => (layers.includes(id) ? { id } : undefined),
+      getSource: (id: string) => sources[id],
+      removeLayer: (id: string) => {
+        layers.splice(layers.indexOf(id), 1)
+        calls.push(['removeLayer', id])
+      },
+      removeSource: (id: string) => {
+        delete sources[id]
+        calls.push(['removeSource', id])
+      },
+      addSource: (id: string, source: unknown) => calls.push(['addSource', id, source]),
+      addLayer: (layer: unknown, beforeId?: string) => calls.push(['addLayer', layer, beforeId]),
+    } as unknown as Parameters<typeof applyCogStyle>[0]
+
+    applyCogStyle(map, 'dem', '/dem.tif', 60, {
+      hash: '#color:CartoEarth,0,1200,c',
+      paint: { 'raster-contrast': 0.15 },
+    })
+
+    expect(calls).toEqual([
+      ['removeLayer', 'dem'],
+      ['removeSource', 'dem'],
+      ['addSource', 'dem', { type: 'raster', url: 'cog:///dem.tif#color:CartoEarth,0,1200,c', tileSize: 256 }],
+      [
+        'addLayer',
+        { id: 'dem', type: 'raster', source: 'dem', paint: { 'raster-contrast': 0.15, 'raster-opacity': 0.6 } },
+        'roads-fill',
+      ],
+    ])
   })
 })

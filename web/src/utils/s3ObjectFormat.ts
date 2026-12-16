@@ -51,8 +51,6 @@ export function isMapExplorerFormat(key: string): boolean {
   return false
 }
 
-// A layer's default style: "<layer folder>/styles/default.json" (the one the
-// catalog records a checksum for, see apps.s3.portolan.layer_style).
-export function isDefaultStyleKey(key: string): boolean {
-  return key === 'styles/default.json' || key.endsWith('/styles/default.json')
+export function isStyleKey(key: string): boolean {
+  return /(^|\/)styles\/[^/]+\.json$/i.test(key)
 }

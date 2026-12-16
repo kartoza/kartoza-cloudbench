@@ -10,23 +10,31 @@ import 'maplibre-gl-lidar/style.css'
 import {
   getLayerCollection,
   getLayerCollections,
-  getPmtilesStyle,
+  getStyleFile,
+  layerFolderOf,
   listAllLayerObjects,
+  listLayerStyles,
+  styleKeyForPmtiles,
   type LayerCollectionSummary,
 } from '../../api/mapExplorer'
+import { getS3ProxyURL } from '../../api/s3'
 import StacCataloguePage from './StacCataloguePage'
 import type { MapTarget } from './StacCataloguePage'
 import LayersPanel from './LayersPanel'
 import LegendPanel from './LegendPanel'
-import type { LayerSearchOption, MapLayerState } from './types'
+import type { LayerSearchOption, MapLayerState, SavedStyleOption } from './types'
 import {
   isRenderedIdFor,
   removeRenderedLayers,
+  applyCogStyle,
   applyPmtilesVectorStyle,
+  cogStyleFrom,
+  defaultCogHash,
   loadLayerOntoMap,
   layerNameFromKey,
   layerIdFor,
   legendItemsFromStyle,
+  type CogStyle,
 } from './layerLoader'
 import {
   getMapExplorerLayersUrlParam,
@@ -39,6 +47,25 @@ import { applyBasemap } from '../../config/basemap'
 import './styles.css'
 
 const LAYER_COLORS = ['#54A2CC', '#EEB348', '#3C7D54', '#B0473C', '#8A8B8B', '#383939']
+
+/**
+ * A PMTiles layer's saved styles, its default one first: the ones its
+ * collection.json lists, or - for a layer outside a catalog - its
+ * styles/default.json, if it has one.
+ */
+async function savedStylesFor(connectionId: string, dataKey: string): Promise<SavedStyleOption[]> {
+  try {
+    const styles = await listLayerStyles(connectionId, layerFolderOf(dataKey))
+    return styles.map((style) => ({
+      id: style.id,
+      title: style.isDefault ? 'Default style' : style.title,
+      key: style.key,
+    }))
+  } catch {
+    const key = styleKeyForPmtiles(dataKey)
+    return (await getStyleFile(connectionId, key)) ? [{ id: 'default', title: 'Default style', key }] : []
+  }
+}
 
 
 function buildFeaturePopupContent(layerName: string, feature: maplibregl.MapGeoJSONFeature): HTMLElement {
@@ -104,10 +131,13 @@ export default function MapExplorerView({ onClose }: MapExplorerViewProps) {
   // Synchronous add-guard, independent of React's (batched/deferred) state
   // updates — addLayer needs to know immediately whether an id is new.
   const addedLayerIdsRef = useRef<Set<string>>(new Set())
-  // Saved style JSON per layer id, once fetched — kept out of React state
-  // since it's only needed imperatively (re-rendering the map layers), not
-  // for any UI beyond the default/custom toggle.
-  const customStylesRef = useRef<Map<string, Record<string, unknown>>>(new Map())
+  // Saved style JSON per layer id and style id, once fetched — kept out of
+  // React state since it's only needed imperatively (re-rendering the map
+  // layers), not for any UI beyond the style picker.
+  const customStylesRef = useRef<Map<string, Map<string, Record<string, unknown>>>>(new Map())
+  // The style last picked per layer id, so a slower fetch of one picked
+  // before it doesn't win.
+  const pickedStyleRef = useRef<Map<string, string | null>>(new Map())
   // Mirror of `layers` state, readable synchronously from stable callbacks
   // (e.g. the style-mode toggle) without making them depend on `layers`.
   const layersRef = useRef<MapLayerState[]>([])
@@ -232,13 +262,23 @@ export default function MapExplorerView({ onClose }: MapExplorerViewProps) {
           { padding: 60, maxZoom: 16 }
         )
 
+        if (option.format === 'cog') {
+          // A COG starts on its default style; with others saved besides
+          // it, its style picker offers them all.
+          savedStylesFor(option.connectionId, option.key).then((savedStyles) => {
+            if (savedStyles.length < 2) return
+            setLayers((cur) =>
+              cur.map((l) => (l.id === id ? { ...l, savedStyles, styleId: savedStyles[0].id } : l))
+            )
+          })
+          return
+        }
         if (!isVector || option.format !== 'pmtiles') return
-        // A layer starts on the default style; its custom style (if it has
-        // one) is kept, to switch to from the layer's style picker.
-        getPmtilesStyle(option.connectionId, option.key).then((style) => {
-          if (!style) return
-          customStylesRef.current.set(id, style)
-          setLayers((cur) => cur.map((l) => (l.id === id ? { ...l, hasCustomStyle: true, styleMode: 'default', customLegend: legendItemsFromStyle(style) } : l)))
+        // A layer starts on the built-in style; its saved styles (if it has
+        // any) are offered in its style picker.
+        savedStylesFor(option.connectionId, option.key).then((savedStyles) => {
+          if (savedStyles.length === 0) return
+          setLayers((cur) => cur.map((l) => (l.id === id ? { ...l, savedStyles } : l)))
         })
       })
       .catch(() => {
@@ -254,13 +294,40 @@ export default function MapExplorerView({ onClose }: MapExplorerViewProps) {
     layersRef.current = layers
   }, [layers])
 
-  const handleStyleModeChange = useCallback((layerId: string, mode: 'default' | 'custom') => {
-    const mapInstance = map.current
+  const handleStyleChange = useCallback(async (layerId: string, styleId: string | null) => {
     const layer = layersRef.current.find((l) => l.id === layerId)
-    if (!mapInstance || !layer) return
-    const customStyle = mode === 'custom' ? (customStylesRef.current.get(layerId) ?? null) : null
-    applyPmtilesVectorStyle(mapInstance, layerId, layer.sourceLayer ?? 'default', layer.color, layer.opacity, customStyle)
-    setLayers((prev) => prev.map((l) => (l.id === layerId ? { ...l, styleMode: mode } : l)))
+    if (!layer) return
+    pickedStyleRef.current.set(layerId, styleId)
+    const saved = styleId ? layer.savedStyles?.find((s) => s.id === styleId) : undefined
+    let style: Record<string, unknown> | null = null
+    if (saved) {
+      const cache = customStylesRef.current.get(layerId) ?? new Map<string, Record<string, unknown>>()
+      customStylesRef.current.set(layerId, cache)
+      style = cache.get(saved.id) ?? (await getStyleFile(layer.connectionId, saved.key))
+      if (!style) return // unreadable: the layer stays as it is
+      cache.set(saved.id, style)
+    }
+    // A COG: drawn with the style's colour ramp and paint; one with no ramp
+    // the way its default style with none is (see loadLayerOntoMap).
+    let cogStyle: (CogStyle & { url: string }) | null = null
+    if (layer.format === 'cog') {
+      if (!saved || !style) return // a COG is always drawn with one of its styles
+      const url = getS3ProxyURL(layer.connectionId, layer.key)
+      cogStyle = { ...cogStyleFrom(style), url }
+      if (!cogStyle.hash) cogStyle.hash = await defaultCogHash(url).catch(() => '')
+    }
+    const mapInstance = map.current
+    // Still on the map (not removed meanwhile), and still the style picked last.
+    const current = layersRef.current.find((l) => l.id === layerId)
+    if (!mapInstance || !current || pickedStyleRef.current.get(layerId) !== styleId) return
+    if (cogStyle) {
+      applyCogStyle(mapInstance, layerId, cogStyle.url, current.opacity, cogStyle)
+      setLayers((prev) => prev.map((l) => (l.id === layerId ? { ...l, styleId: saved?.id } : l)))
+      return
+    }
+    applyPmtilesVectorStyle(mapInstance, layerId, current.sourceLayer ?? 'default', current.color, current.opacity, style)
+    const customLegend = style ? legendItemsFromStyle(style) : undefined
+    setLayers((prev) => prev.map((l) => (l.id === layerId ? { ...l, styleId: saved?.id, customLegend } : l)))
   }, [])
 
   useEffect(() => {
@@ -423,6 +490,8 @@ export default function MapExplorerView({ onClose }: MapExplorerViewProps) {
       if (mapInstance.getSource(layerId)) mapInstance.removeSource(layerId)
     }
     addedLayerIdsRef.current.delete(layerId)
+    customStylesRef.current.delete(layerId)
+    pickedStyleRef.current.delete(layerId)
     setLayers((prev) => prev.filter((l) => l.id !== layerId))
   }, [])
 
@@ -582,7 +651,7 @@ export default function MapExplorerView({ onClose }: MapExplorerViewProps) {
                   onZoomToExtent={handleZoomToExtent}
                   onOpacityChange={handleOpacityChange}
                   onRemoveLayer={handleRemoveLayer}
-                  onStyleModeChange={handleStyleModeChange}
+                  onStyleChange={handleStyleChange}
                   dragConstraintsRef={overlayContainer}
                 />
 
