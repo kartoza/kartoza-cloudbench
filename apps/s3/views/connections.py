@@ -1,6 +1,5 @@
 """S3 connections: each scoped to one bucket."""
 
-from dataclasses import field
 
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
