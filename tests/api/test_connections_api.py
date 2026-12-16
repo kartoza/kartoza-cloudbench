@@ -12,11 +12,11 @@ from django.contrib.auth import get_user_model
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from apps.s3 import views
 from apps.s3.models import S3Connection
+from apps.s3.views import connections
 
 # The real reachability check (the S3 tests below stub it out by default).
-_REAL_UNREACHABLE = views._unreachable_response
+_REAL_UNREACHABLE = connections._unreachable_response
 
 
 @pytest.fixture
@@ -157,7 +157,7 @@ class TestS3ConnectionsAPI:
     @pytest.fixture(autouse=True)
     def reachable(self):
         """Saving tests the connection first; these endpoints don't exist, so pretend they do."""
-        with patch("apps.s3.views._unreachable_response", return_value=None) as check:
+        with patch("apps.s3.views.connections._unreachable_response", return_value=None) as check:
             yield check
 
     def test_list_s3_connections_empty(self, api_client: APIClient) -> None:
@@ -276,7 +276,7 @@ class TestS3ConnectionsAPI:
             format="json",
         ).json()["id"]
 
-        with patch("apps.s3.views.S3Client") as client_cls:
+        with patch("apps.s3.views.connections.S3Client") as client_cls:
             client_cls.return_value.test_connection.return_value = (True, "ok")
             response = api_client.post(
                 "/api/s3/connections/test",
@@ -306,8 +306,8 @@ class TestS3ConnectionsAPI:
         }
         # Undo the class-wide stub for this test: exercise the real check.
         with (
-            patch.object(views, "_unreachable_response", _REAL_UNREACHABLE),
-            patch("apps.s3.views.S3Client") as client_cls,
+            patch.object(connections, "_unreachable_response", _REAL_UNREACHABLE),
+            patch("apps.s3.views.connections.S3Client") as client_cls,
         ):
             client_cls.return_value.test_connection.return_value = (False, "403 Forbidden")
             refused = api_client.post("/api/s3/connections", payload, format="json")
@@ -334,8 +334,8 @@ class TestS3ConnectionsAPI:
             format="json",
         ).json()["id"]
         with (
-            patch.object(views, "_unreachable_response", _REAL_UNREACHABLE),
-            patch("apps.s3.views.S3Client") as client_cls,
+            patch.object(connections, "_unreachable_response", _REAL_UNREACHABLE),
+            patch("apps.s3.views.connections.S3Client") as client_cls,
         ):
             client_cls.return_value.test_connection.return_value = (False, "no such bucket")
             # Renaming (blank keys mean "keep the saved ones") needs no test.
@@ -362,7 +362,7 @@ class TestS3ConnectionsAPI:
             assert S3Connection.objects.get(id=conn_id).bucket == "other"
 
     def test_invalid_endpoint_is_refused_not_crashed(self, api_client: APIClient) -> None:
-        with patch.object(views, "_unreachable_response", _REAL_UNREACHABLE):
+        with patch.object(connections, "_unreachable_response", _REAL_UNREACHABLE):
             response = api_client.post(
                 "/api/s3/connections",
                 {"name": "Bad", "endpoint": "http://[::bad", "bucket": "b"},

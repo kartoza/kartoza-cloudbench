@@ -19,7 +19,6 @@ import {
 import {
   getCatalogue,
   getS3PresignedUrl,
-  openStyleEditor,
   type CatalogueConnection,
   type CatalogueGroupEntry,
   type CatalogueLayerEntry,
@@ -28,6 +27,7 @@ import {
 import { getConnections } from '../../api/connection'
 import { getWorkspaces } from '../../api/workspace'
 import { getLayers } from '../../api/layer'
+import LayerStylesPopover from './LayerStylesPopover'
 
 // A layer "Open on map" shows in Map Explorer (a GeoPackage opens several).
 export interface MapTarget {
@@ -42,6 +42,7 @@ interface StyleTarget {
   connectionId: string
   key: string
   name: string
+  format: LayerFormat
 }
 
 // A layer's thumbnail.png in its S3 bucket.
@@ -133,8 +134,11 @@ function layerItem(connection: CatalogueConnection, layer: CatalogueLayerEntry):
     hasThumbnail: true,
     thumbnail: layer.thumbnailKey ? { connectionId: connection.connectionId, key: layer.thumbnailKey } : undefined,
     mapTargets: [layerTarget(connection, layer)],
-    // Maputnik edits vector styles only.
-    styleTarget: isVector ? { connectionId: connection.connectionId, key: layer.key, name: layer.name } : undefined,
+    // A point cloud has no style.
+    styleTarget:
+      layer.format === 'copc'
+        ? undefined
+        : { connectionId: connection.connectionId, key: layer.key, name: layer.name, format: layer.format },
     downloadOnClick: downloadFrom(connection.connectionId, layer.key),
   }
 }
@@ -349,16 +353,12 @@ function CatalogueCard({ item, onOpenOnMap }: { item: CatalogueItem; onOpenOnMap
         </HStack>
         <HStack spacing={3}>
           {item.styleTarget && (
-            <ChakraLink
-              fontSize="sm"
-              color="gray.500"
-              onClick={() => {
-                const target = item.styleTarget!
-                openStyleEditor(target.connectionId, target.key, target.name)
-              }}
-            >
-              Edit style
-            </ChakraLink>
+            <LayerStylesPopover
+              connectionId={item.styleTarget.connectionId}
+              dataKey={item.styleTarget.key}
+              name={item.styleTarget.name}
+              format={item.styleTarget.format}
+            />
           )}
           {item.downloadOnClick ? (
             <ChakraLink fontSize="sm" color="gray.500" onClick={item.downloadOnClick}>

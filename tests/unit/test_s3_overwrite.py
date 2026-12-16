@@ -108,7 +108,7 @@ def test_sources_is_reserved():
 def upload(api, connection, client, file, replace=False):
     with (
         patch("apps.s3.cog.get_s3_client", return_value=client),
-        patch("apps.s3.views.get_s3_client", return_value=client),
+        patch("apps.s3.views.upload.get_s3_client", return_value=client),
         patch("apps.s3.cog.threading.Thread"),
     ):
         data = {"file": file, "convert": "true", "targetFormat": "cog", "key": "maps/raster.tif"}
@@ -162,7 +162,7 @@ def test_geopackage_inspection_is_refused_for_an_existing_layer_group(api, setti
 @pytest.mark.django_db
 def test_target_endpoint_reports_before_uploading(api):
     client = bucket_with("maps/raster/collection.json")
-    with patch("apps.s3.views.get_s3_client", return_value=client):
+    with patch("apps.s3.views.verification.get_s3_client", return_value=client):
         existing = api.post(
             "/api/s3/portolan/target/s3-one",
             {"filename": "raster.tif", "key": "maps/raster.tif"},
