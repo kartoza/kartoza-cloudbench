@@ -9,6 +9,7 @@ isn't a Map Explorer layer.
     <parent>/                        the folder the layers' folders share
       <layer>/<layer>.tif ...        the bulk upload's own layers
       <vrt name>.vrt                 metadata: every COG, by paths relative to it
+      <vrt name>_overview.tif        overview: the VRT's, for many rasters (see below)
       <vrt name>/
         collection.json  README.md  AGENTS.md  LICENSE.md?
 
@@ -20,15 +21,26 @@ it being signed as written.
 Nothing is converted and no pixels are read: the VRT is built (by GDAL's
 `gdalbuildvrt`) from the start of each COG, where its header is, fetched with a
 range request into a scratch folder laid out like the bucket.
+
+A VRT of settings.RASTER_OVERVIEW_MIN_TILES or more rasters also gets a
+low-resolution overview COG beside it, `<vrt name>_overview.tif`, which the
+VRT links as every band's `<Overview>`: zoomed out, GDAL reads that one file
+instead of opening every tile (see publish_overview). It is built from the
+tiles' own internal overviews, read remotely, so only about as many pixels as
+it has are fetched - never the rasters whole.
 """
 
 import contextlib
 import json
 import logging
+import math
 import os
 import posixpath
+import re
 import shutil
+import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -49,6 +61,15 @@ MIN_RASTERS = 2
 # a very large raster has long tile-offset arrays, so what failed is read again, bigger.
 HEADER_READS = (1 << 20, 16 << 20, 256 << 20)
 HEADER_WORKERS = 8
+OVERVIEW_ASSET_KEY = "overview"
+# Building an overview reads, from each tile, its smallest overview level still
+# as large as the tile's share of the result. Past this many pixels in all, the
+# tiles lack the overviews that make it cheap: it is left out rather than read
+# the rasters (nearly) whole.
+OVERVIEW_READ_MAX_PIXELS = 500_000_000
+OVERVIEW_TIMEOUT = 1800
+# The presigned URLs the overview reads the tiles through: as long as it may take.
+OVERVIEW_URL_EXPIRY = OVERVIEW_TIMEOUT + 600
 
 # The batch's `vrt` states: waiting for the layers, being built, and how it ended.
 PENDING = "pending"
@@ -207,9 +228,9 @@ def build_vrt(s3_client, layers, folder, filename):
     """Build the VRT of `layers`' COGs, to be put beside `folder` (see vrt_key).
 
     Returns (the VRT's bytes, the layers it covers, [(layer, why)] left out, the
-    covered rasters' WGS84 bounding boxes). The layers whose rasters differ from
-    most (CRS, bands, data type) are left out. Raises ValueError if GDAL
-    can't build it.
+    covered rasters' WGS84 bounding boxes, their `gdalinfo` headers). The layers
+    whose rasters differ from most (CRS, bands, data type) are left out. Raises
+    ValueError if GDAL can't build it.
     """
     os.makedirs(settings.UPLOAD_TEMP_DIR, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=settings.UPLOAD_TEMP_DIR) as scratch:
@@ -233,7 +254,160 @@ def build_vrt(s3_client, layers, folder, filename):
             cwd=workdir,
         )
         extents = [_bbox(headers[layer["key"]]) for layer in covered]
-        return (workdir / filename).read_bytes(), covered, left_out, extents
+        covered_headers = [headers[layer["key"]] for layer in covered]
+        return (workdir / filename).read_bytes(), covered, left_out, extents, covered_headers
+
+
+def overview_filename(vrt_filename):
+    """The overview COG's file name, beside the VRT: `<vrt name>_overview.tif`."""
+    return f"{posixpath.splitext(vrt_filename)[0]}_overview.tif"
+
+
+def _overview_size(width, height, max_size):
+    """(width, height, factor) of the overview of a `width` x `height` VRT, its longest
+    side at most `max_size`; None when the VRT isn't larger than that already."""
+    factor = math.ceil(max(width, height) / max_size)
+    if factor < 2:
+        return None
+    return math.ceil(width / factor), math.ceil(height / factor), factor
+
+
+def _pixels_read(header, factor):
+    """About how many pixels the overview reads from one raster: its smallest level
+    (itself or one of its internal overviews) still 1/`factor` of its width or more -
+    the one GDAL picks. An overestimate for a raster coarser than the VRT."""
+    width, height = header["size"]
+    bands = header.get("bands") or [{}]
+    levels = [(width, height)]
+    levels += [tuple(overview["size"]) for overview in bands[0].get("overviews", [])]
+    return min(w * h for w, h in levels if w * factor >= width)
+
+
+def _source_path(s3_client, key):
+    """How GDAL reads `key` from the bucket to build the overview: a presigned /vsicurl/ URL."""
+    url = s3_client.generate_presigned_url(key, expiration=OVERVIEW_URL_EXPIRY)
+    return f"/vsicurl/{url}"
+
+
+def _gdal_env(source_count):
+    """GDAL's settings for reading `source_count` remote COGs through one VRT."""
+    return {
+        **os.environ,
+        # Presigned URLs: there is no folder to list, and each listing is a request.
+        "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
+        "GDAL_MAX_DATASET_POOL_SIZE": str(source_count + 100),
+        "VSI_CACHE": "TRUE",
+        "GDAL_HTTP_MULTIPLEX": "YES",
+        "GDAL_HTTP_MAX_RETRY": "3",
+        "GDAL_HTTP_RETRY_DELAY": "1",
+        "GDAL_NUM_THREADS": "ALL_CPUS",
+    }
+
+
+def build_overview(s3_client, vrt_body, vrt_key, headers, workdir):
+    """Build the low-resolution overview COG of the VRT `vrt_body` (at `vrt_key`) in `workdir`.
+
+    `headers` are the covered rasters' `gdalinfo`. The VRT's tiles are read
+    from the bucket, through their own internal overviews. Returns its path,
+    or None when it isn't worth it (the VRT isn't larger than
+    settings.RASTER_OVERVIEW_MAX_SIZE) or would read too much
+    (OVERVIEW_READ_MAX_PIXELS). Raises ValueError if GDAL fails.
+    """
+    root = ET.fromstring(vrt_body)
+    size = _overview_size(
+        int(root.get("rasterXSize")),
+        int(root.get("rasterYSize")),
+        settings.RASTER_OVERVIEW_MAX_SIZE,
+    )
+    if size is None:
+        return None
+    width, height, factor = size
+    read = sum(_pixels_read(header, factor) for header in headers)
+    if read > OVERVIEW_READ_MAX_PIXELS:
+        logger.warning(
+            "No overview for %s: it would read %d pixels (the tiles lack overviews)",
+            vrt_key,
+            read,
+        )
+        return None
+    # The same VRT, its relative tile paths made remote ones.
+    base = posixpath.dirname(vrt_key)
+    for source in root.iter("SourceFilename"):
+        if source.get("relativeToVRT") == "1":
+            key = posixpath.normpath(posixpath.join(base, source.text or ""))
+            source.text = _source_path(s3_client, key)
+            source.set("relativeToVRT", "0")
+    remote = workdir / "remote.vrt"
+    remote.write_bytes(ET.tostring(root))
+    output = workdir / "overview.tif"
+    command = [
+        "gdal_translate",
+        *("-of", "COG", "-outsize", str(width), str(height)),
+        *("-co", "COMPRESS=DEFLATE", "-co", "BLOCKSIZE=512", "-co", "BIGTIFF=IF_SAFER"),
+        str(remote),
+        str(output),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=OVERVIEW_TIMEOUT,
+            check=False,
+            env=_gdal_env(len(headers)),
+        )
+    except FileNotFoundError as exc:
+        raise ValueError("gdal_translate isn't installed on the CloudBench server.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"gdal_translate took longer than {OVERVIEW_TIMEOUT}s") from exc
+    if result.returncode != 0:
+        # Its errors may quote a presigned URL: never its signature.
+        error = re.sub(r"\?[^\s'\"]*", "?...", result.stderr.strip())
+        raise ValueError(f"gdal_translate failed: {error[-500:]}")
+    return output
+
+
+def link_overview(vrt_body, filename):
+    """`vrt_body` with `filename` (beside the VRT) as every band's <Overview>.
+
+    An explicit element, not a `.vrt.ovr` sidecar: GDAL only finds a sidecar
+    by listing the folder, which GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR (what
+    the README recommends) turns off.
+    """
+    root = ET.fromstring(vrt_body)
+    for number, band in enumerate(root.findall("VRTRasterBand"), start=1):
+        overview = ET.SubElement(band, "Overview")
+        source = ET.SubElement(overview, "SourceFilename", relativeToVRT="1")
+        source.text = filename
+        ET.SubElement(overview, "SourceBand").text = band.get("band", str(number))
+    ET.indent(root)
+    return ET.tostring(root) + b"\n"
+
+
+def publish_overview(s3_client, vrt_body, vrt_key, headers):
+    """Build and upload a large VRT's overview beside it; returns (the VRT's bytes, the overview).
+
+    The bytes link the overview when there is one, which is then
+    {filename, file}; otherwise they are `vrt_body` and it is None - fewer
+    than settings.RASTER_OVERVIEW_MIN_TILES rasters, a VRT small enough, or
+    building/uploading it failed (logged: a VRT without one still works).
+    """
+    if len(headers) < settings.RASTER_OVERVIEW_MIN_TILES:
+        return vrt_body, None
+    filename = overview_filename(posixpath.basename(vrt_key))
+    key = posixpath.join(posixpath.dirname(vrt_key), filename)
+    try:
+        os.makedirs(settings.UPLOAD_TEMP_DIR, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=settings.UPLOAD_TEMP_DIR) as scratch:
+            path = build_overview(s3_client, vrt_body, vrt_key, headers, Path(scratch))
+            if path is None:
+                return vrt_body, None
+            body = path.read_bytes()
+        s3_client.put_object(key=key, body=body, content_type=portolan.COG_MEDIA_TYPE)
+    except Exception:
+        logger.warning("Couldn't build the overview of %s", vrt_key, exc_info=True)
+        return vrt_body, None
+    return link_overview(vrt_body, filename), {"filename": filename, "file": portolan.file_of(body)}
 
 
 def _dataset_tiles(batch, s3_client):
@@ -284,8 +458,11 @@ def build_collection_json(
     vrt,
     bbox,
     parent_folder="",
+    overview=None,
 ) -> dict[str, Any]:
     """The VRT collection's collection.json: the VRT asset, a `related` link per layer.
+
+    `overview` is the VRT's low-resolution overview ({filename, file}), if it has one.
 
     `parent_folder` is the batch's shared sub-catalog the VRT nests in
     ("" - the bucket's top level - when there isn't one): the layer links
@@ -325,6 +502,10 @@ def build_collection_json(
             vrt["file"],
         )
     }
+    if overview:
+        assets[OVERVIEW_ASSET_KEY] = portolan_mosaic.overview_asset(
+            f"../{overview['filename']}", title, overview["file"]
+        )
     return {
         "type": "Collection",
         "stac_version": "1.1.0",
@@ -345,7 +526,9 @@ def build_collection_json(
     }
 
 
-def build_readme(*, title, filename, layers, license_id, license_url, folder):
+def build_readme(
+    *, title, filename, layers, license_id, license_url, folder, overview_filename=None
+):
     lines = [
         f"# {title}",
         "",
@@ -369,15 +552,21 @@ def build_readme(*, title, filename, layers, license_id, license_url, folder):
         "## Quick start",
         "",
         f"Open [`{filename}`](../{filename}) (beside this folder) to use every raster below as one. Its paths are "
-        "relative to it, so it works straight from the bucket, e.g. in QGIS (*Layer › Add "
-        "Raster Layer*, protocol HTTP(S)) or with GDAL:",
+        "relative to it, so it works straight from the bucket, e.g. in QGIS or with GDAL:",
         "",
         "```",
-        f"gdalinfo /vsicurl/<URL of the folder above this one>/{filename}",
+        f"gdalinfo /vsis3/<bucket>/<path to the folder above this one>/{filename}",
         "```",
         "",
         "Only the parts you view are read.",
         "",
+        *_relative_to_parent(
+            portolan_mosaic.gdal_access_lines(
+                vrt_path=f"<path to the folder above this one>/{filename}",
+                tile_count=len(layers),
+                overview_filename=overview_filename,
+            )
+        ),
         "## Rasters",
         "",
     ]
@@ -389,7 +578,19 @@ def build_readme(*, title, filename, layers, license_id, license_url, folder):
     return "\n".join(lines)
 
 
-def build_agents_md(*, title, filename, count):
+def _relative_to_parent(lines):
+    """README lines linking files beside this folder's VRT: those are one folder up."""
+    return [line.replace("](./", "](../") for line in lines]
+
+
+def build_agents_md(*, title, filename, count, overview_filename=None):
+    overview = (
+        f"- `../{overview_filename}`: a low-resolution COG of the whole raster, linked from "
+        "the VRT as its overview (GDAL reads it when zoomed out). A display rendering: use "
+        "the rasters for analysis.\n"
+        if overview_filename
+        else ""
+    )
     return (
         f"# {title}: guidance for AI agents\n\n"
         f"A STAC collection holding a GDAL VRT of {count} raster layers. The rasters are "
@@ -398,11 +599,13 @@ def build_agents_md(*, title, filename, count):
         f"- `../{filename}`: a GDAL VRT listing every raster's COG, with paths relative to it. "
         "Open it to read them as one raster; GDAL fetches only what a read needs. It is an "
         "alternate: each raster's own COG is the data.\n"
+        f"{overview}"
         "- `./collection.json`: the collection, with a `related` link per raster.\n\n"
         "## How to use\n\n"
-        f"- `rasterio.open('/vsicurl/<url>/{filename}')` or "
-        f"`gdal.Open('/vsicurl/<url>/{filename}')`.\n"
-        "- Don't download the rasters: COGs support HTTP range reads.\n"
+        + portolan_mosaic.gdal_agents_lines(
+            vrt_path=f"<path to the folder above this one>/{filename}", tile_count=count
+        )
+        + "- Don't download the rasters: COGs support HTTP range reads.\n"
     )
 
 
@@ -460,10 +663,13 @@ def publish(batch):
             "state": FAILED,
             "message": f'"{folder}" or "{key}" already holds something else: pick another VRT name.',
         }
-    body, covered, left_out, extents = build_vrt(s3_client, layers, folder, filename)
+    body, covered, left_out, extents, headers = build_vrt(s3_client, layers, folder, filename)
     if len(covered) < MIN_RASTERS:
         why = "; ".join(f"{layer['title']} is {reason}" for layer, reason in left_out[:3])
         return {"state": SKIPPED, "message": f"No VRT: the rasters aren't alike ({why})."}
+    # Uploaded before the VRT that links it.
+    body, overview = publish_overview(s3_client, body, key, headers)
+    overview_name = overview["filename"] if overview else None
 
     title = portolan.prettify(posixpath.basename(folder))
     license_id = portolan.normalize_license(batch.license)
@@ -484,6 +690,7 @@ def publish(batch):
         layers=covered,
         vrt=vrt,
         bbox=portolan_mosaic.union_bbox([extent for extent in extents if extent]),
+        overview=overview,
     )
     files = [
         ("collection.json", portolan_mosaic.dumps(collection), "application/json"),
@@ -496,12 +703,18 @@ def publish(batch):
                 license_id=license_id,
                 license_url=license_url,
                 folder=folder,
+                overview_filename=overview_name,
             ).encode("utf-8"),
             "text/markdown",
         ),
         (
             "AGENTS.md",
-            build_agents_md(title=title, filename=filename, count=len(covered)).encode("utf-8"),
+            build_agents_md(
+                title=title,
+                filename=filename,
+                count=len(covered),
+                overview_filename=overview_name,
+            ).encode("utf-8"),
             "text/markdown",
         ),
     ]
@@ -537,7 +750,11 @@ def publish(batch):
         "count": len(covered),
         "leftOut": [{"name": layer["title"], "reason": reason} for layer, reason in left_out],
     }
+    if overview:
+        state["overview"] = posixpath.join(posixpath.dirname(key), overview["filename"])
     state["message"] = f"VRT of {len(covered)} rasters: {state['key']}"
+    if overview:
+        state["message"] += ", with a low-resolution overview"
     if left_out:
         state["message"] += f" ({len(left_out)} left out: not alike)"
     return state
@@ -563,9 +780,12 @@ def publish_raster_dataset(batch):
 
     layers = raster_layers(batch, s3_client)
     vrt_name = f"{posixpath.basename(folder)}.vrt"
-    body, covered, left_out, _extents = build_vrt(
+    body, covered, left_out, _extents, headers = build_vrt(
         s3_client, layers, f"{folder}/{vrt_name}", vrt_name
     )
+    # Uploaded before the VRT that links it.
+    body, overview = publish_overview(s3_client, body, f"{folder}/{vrt_name}", headers)
+    overview_name = overview["filename"] if overview else None
     vrt = {"filename": vrt_name, "file": portolan.file_of(body)}
     s3_client.put_object(
         key=f"{folder}/{vrt_name}", body=body, content_type=portolan_mosaic.VRT_MEDIA_TYPE
@@ -643,6 +863,7 @@ def publish_raster_dataset(batch):
         thumbnail=thumbnail,
         mirror=mirror,
         style_file=portolan.file_of(style),
+        overview=overview,
     )
     readme = portolan_mosaic.build_readme(
         title=title,
@@ -654,6 +875,7 @@ def publish_raster_dataset(batch):
         bbox=collection["extent"]["spatial"]["bbox"][0],
         thumbnail=thumbnail is not None,
         mirror_filename=mirror["filename"] if mirror else None,
+        overview_filename=overview_name,
     )
     agents = portolan_mosaic.build_agents_md(
         title=title,
@@ -661,6 +883,7 @@ def publish_raster_dataset(batch):
         visual_filename=None,
         tile_count=len(collection_tiles),
         mirror_filename=mirror["filename"] if mirror else None,
+        overview_filename=overview_name,
     )
     files = [
         ("collection.json", portolan_mosaic.dumps(collection), "application/json"),
@@ -696,7 +919,11 @@ def publish_raster_dataset(batch):
         "count": len(collection_tiles),
         "leftOut": [{"name": layer["title"], "reason": reason} for layer, reason in left_out],
     }
+    if overview:
+        state["overview"] = f"{folder}/{overview['filename']}"
     state["message"] = f"Dataset of {len(collection_tiles)} tiles: {state['key']}"
+    if overview:
+        state["message"] += ", with a low-resolution overview"
     if len(covered) < len(layers):
         state["message"] += f" ({len(layers) - len(covered)} left out of the VRT: not alike)"
     return state
