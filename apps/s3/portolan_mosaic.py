@@ -13,6 +13,7 @@ beside the cloud-native tiles, never the primary data.
       collection.json  README.md  AGENTS.md
       <id>_3857.tif    visual: merged web mosaic (small enough mosaics)
       <id>.vrt         metadata: every tile, paths relative to the VRT
+      <id>_overview.tif  overview: the VRT's low-resolution overview (many tiles)
       thumbnail.png    styles/default.json
       <tile>/<tile>.json   STAC item (footprint, datetime)
       <tile>/<tile>.tif    item-level data asset (COG, original CRS)
@@ -67,6 +68,98 @@ def _asset(href: str, media_type: str, role: str, title: str, file: dict | None)
         "roles": [role],
         **portolan._file_fields({"file": file}),
     }
+
+
+def overview_asset(href: str, title: str, file: dict | None) -> dict:
+    """The asset of a VRT's low-resolution overview COG (see bulk_vrt.publish_overview)."""
+    return _asset(
+        href, portolan.COG_MEDIA_TYPE, "overview", f"{title} (low-resolution overview)", file
+    )
+
+
+def _gdal_config(tile_count: int) -> list[str]:
+    """The GDAL settings that keep opening a VRT of `tile_count` remote COGs cheap."""
+    return [
+        "GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR",
+        "CPL_VSIL_CURL_ALLOWED_EXTENSIONS=.tif,.vrt",
+        # GDAL keeps 100 sources open by default: past that, a whole-extent
+        # read closes and reopens them, a few requests each time.
+        f"GDAL_MAX_DATASET_POOL_SIZE={tile_count + 100}",
+        "VSI_CACHE=TRUE",
+        "GDAL_HTTP_MULTIPLEX=YES",
+    ]
+
+
+def gdal_access_lines(
+    *, vrt_path: str, tile_count: int, overview_filename: str | None = None
+) -> list[str]:
+    """README lines on opening a VRT straight from the bucket with GDAL or QGIS.
+
+    `vrt_path` is where the VRT is in the bucket, as the reader should write
+    it (e.g. "<path to this folder>/x.vrt"). Its tile paths are relative to
+    it, which only /vsis3/ (or /vsicurl/ on a public bucket) resolves: a
+    presigned URL's signature doesn't carry over to them.
+    """
+    lines = [
+        "### Opening it with GDAL or QGIS",
+        "",
+        "Open the VRT where it is in the bucket, not a downloaded copy: its tile paths are "
+        "relative to it.",
+        "",
+        "- **Private bucket:** `/vsis3/<bucket>/" + vrt_path + "`, with the bucket's "
+        "credentials:",
+        "",
+        "  ```",
+        "  AWS_ACCESS_KEY_ID=<access key>",
+        "  AWS_SECRET_ACCESS_KEY=<secret key>",
+        "  AWS_S3_ENDPOINT=<endpoint host, e.g. fra1.digitaloceanspaces.com>  # not on AWS",
+        "  AWS_VIRTUAL_HOSTING=FALSE  # path-style endpoints, e.g. MinIO",
+        "  AWS_HTTPS=NO  # only for an http:// endpoint",
+        "  ```",
+        "",
+        "- **Public bucket:** `/vsicurl/<bucket URL>/" + vrt_path + "`.",
+        "- **Not a presigned URL:** the tiles' paths are fetched without its signature, "
+        "so they are refused (403).",
+        "",
+        "Set these too, or GDAL makes several requests per tile before reading any pixels:",
+        "",
+        "```",
+        *_gdal_config(tile_count),
+        "```",
+        "",
+        "In QGIS, set them in *Settings › Options › System › Environment* and restart it, "
+        "then add the VRT with *Layer › Add Raster Layer* (source type *Protocol: HTTP(S), "
+        "cloud, etc.*; type *AWS S3* for a private bucket).",
+        "",
+    ]
+    if overview_filename:
+        lines += [
+            f"Zoomed out, GDAL reads [`{overview_filename}`](./{overview_filename}), a "
+            "low-resolution copy of the whole raster that the VRT links as its overview, "
+            "instead of opening every tile.",
+            "",
+        ]
+    else:
+        lines += [
+            "Zoomed in, only the tiles in view are opened; zoomed out to the whole extent, "
+            "every tile is.",
+            "",
+        ]
+    return lines
+
+
+def gdal_agents_lines(*, vrt_path: str, tile_count: int) -> str:
+    """AGENTS.md "How to use" bullets on opening a VRT straight from the bucket."""
+    return (
+        f"- Whole raster: `gdal.Open('/vsis3/<bucket>/{vrt_path}')` or "
+        f"`rasterio.open('/vsis3/<bucket>/{vrt_path}')`, with the bucket's credentials "
+        "(`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; `AWS_S3_ENDPOINT` off AWS, "
+        "`AWS_VIRTUAL_HOSTING=FALSE` for path-style endpoints). `/vsicurl/<url>` only works "
+        "on a public bucket; never a presigned URL - the VRT's relative tile paths don't get "
+        "its signature.\n"
+        f"- Set `{'`, `'.join(_gdal_config(tile_count))}` before opening it, or GDAL makes "
+        "several requests per tile.\n"
+    )
 
 
 def _root_href(depth: int) -> str:
@@ -284,12 +377,14 @@ def build_collection_json(
     thumbnail: dict[str, Any] | None,
     mirror: dict[str, Any] | None = None,
     style_file: dict[str, Any] | None = None,
+    overview: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The mosaic's collection.json: whole-mosaic assets, and an item link per tile.
 
     `vrt`, `visual` (the merged web mosaic, None when tiles render on their
-    own) and `thumbnail` are {'filename', 'file'}; `style_file` is the
-    style's {'size', 'checksum'} (see portolan.file_of).
+    own), `thumbnail` and `overview` (the VRT's low-resolution overview, if
+    it has one) are {'filename', 'file'}; `style_file` is the style's
+    {'size', 'checksum'} (see portolan.file_of).
     """
     datetimes = sorted(tile["datetime"] for tile in tiles)
     assets: dict[str, Any] = {}
@@ -323,6 +418,10 @@ def build_collection_json(
         f"{title} (GDAL VRT of every tile)",
         vrt.get("file"),
     )
+    if overview:
+        assets["overview"] = overview_asset(
+            f"./{overview['filename']}", title, overview.get("file")
+        )
     if mirror:
         assets["items"] = _asset(
             f"./{mirror['filename']}",
@@ -400,6 +499,7 @@ def build_readme(
     bbox: list[float] | None,
     thumbnail: bool,
     mirror_filename: str | None = None,
+    overview_filename: str | None = None,
 ) -> str:
     lines = [f"# {title}", ""]
     if thumbnail:
@@ -424,15 +524,20 @@ def build_readme(
     lines += ["", "## Quick start", ""]
     lines += [
         f"Open [`{vrt_filename}`](./{vrt_filename}) to use every tile as one raster. Its tile "
-        "paths are relative to it, so it works straight from the bucket, e.g. in QGIS "
-        "(*Layer › Add Raster Layer*, protocol HTTP(S)) or with GDAL:",
+        "paths are relative to it, so it works straight from the bucket, e.g. in QGIS or "
+        "with GDAL:",
         "",
         "```",
-        f"gdalinfo /vsicurl/<this folder's URL>/{vrt_filename}",
+        f"gdalinfo /vsis3/<bucket>/<path to this folder>/{vrt_filename}",
         "```",
         "",
         "Only the parts of the tiles you view are read.",
         "",
+        *gdal_access_lines(
+            vrt_path=f"<path to this folder>/{vrt_filename}",
+            tile_count=len(tiles),
+            overview_filename=overview_filename,
+        ),
     ]
     if visual_filename:
         lines += [
@@ -472,6 +577,7 @@ def build_agents_md(
     visual_filename: str | None,
     tile_count: int,
     mirror_filename: str | None = None,
+    overview_filename: str | None = None,
 ) -> str:
     visual = (
         f"- `./{visual_filename}`: the whole mosaic merged into one EPSG:3857 COG. "
@@ -490,6 +596,13 @@ def build_agents_md(
         "It is an alternate: the tiles are the data.\n"
         f"{visual}"
         + (
+            f"- `./{overview_filename}`: a low-resolution COG of the whole raster, linked "
+            "from the VRT as its overview (GDAL reads it when zoomed out). A display "
+            "rendering: use the tiles for analysis.\n"
+            if overview_filename
+            else ""
+        )
+        + (
             f"- `./{mirror_filename}`: every item as a STAC-GeoParquet row (GeoParquet 1.1, "
             "`bbox` covering column); hrefs are relative to this folder.\n"
             if mirror_filename
@@ -498,8 +611,7 @@ def build_agents_md(
         + "- `./collection.json`: the collection, with an `item` link per tile.\n"
         "- `./styles/default.json`: a MapLibre style (MapLibre GL style v8).\n\n"
         "## How to use\n\n"
-        f"- Whole mosaic: `rasterio.open('/vsicurl/<url>/{vrt_filename}')` or "
-        f"`gdal.Open('/vsicurl/<url>/{vrt_filename}')`.\n"
+        + gdal_agents_lines(vrt_path=f"<path to this folder>/{vrt_filename}", tile_count=tile_count)
         + (
             f"- One area: filter `{mirror_filename}` on its `bbox` columns, then open only "
             "those tiles.\n"

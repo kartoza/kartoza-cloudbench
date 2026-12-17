@@ -304,6 +304,8 @@ MOSAIC_MERGE_MAX_BYTES = int(os.environ.get("MOSAIC_MERGE_MAX_BYTES", str(10 * 1
 # MOSAIC_MAX_TIMEOUT seconds (default 6 hours).
 MOSAIC_TIMEOUT_PER_GB = int(os.environ.get("MOSAIC_TIMEOUT_PER_GB", "300"))
 MOSAIC_MAX_TIMEOUT = int(os.environ.get("MOSAIC_MAX_TIMEOUT", str(6 * 3600)))
+RASTER_OVERVIEW_MIN_TILES = int(os.environ.get("RASTER_OVERVIEW_MIN_TILES", "50"))
+RASTER_OVERVIEW_MAX_SIZE = int(os.environ.get("RASTER_OVERVIEW_MAX_SIZE", "4096"))
 
 CLOUDBENCH_CONFIG_DIR = os.environ.get(
     "CLOUDBENCH_CONFIG_DIR",
