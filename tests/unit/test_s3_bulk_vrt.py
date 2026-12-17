@@ -810,11 +810,13 @@ def test_a_failed_overview_never_reports_a_presigned_signature(settings, tmp_pat
     client.generate_presigned_url.return_value = "https://h/a/a.tif?X-Amz-Signature=secret"
     failed = Mock(returncode=1, stderr="ERROR 1: /vsicurl/https://h/a/a.tif?X-Amz-Signature=secret")
 
-    with patch("apps.s3.bulk_vrt.subprocess.run", return_value=failed) as run:
-        with pytest.raises(ValueError) as error:
-            bulk_vrt.build_overview(
-                client, vrt, "x/v.vrt", [{"size": [300, 100], "bands": [{}]}], tmp_path
-            )
+    with (
+        patch("apps.s3.bulk_vrt.subprocess.run", return_value=failed) as run,
+        pytest.raises(ValueError) as error,
+    ):
+        bulk_vrt.build_overview(
+            client, vrt, "x/v.vrt", [{"size": [300, 100], "bands": [{}]}], tmp_path
+        )
 
     assert "secret" not in str(error.value)
     assert "https://h/a/a.tif" in str(error.value)
