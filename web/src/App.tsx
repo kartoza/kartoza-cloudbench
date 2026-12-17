@@ -5,7 +5,7 @@ import Dialogs from './components/dialogs'
 import Login from './components/Login'
 import { SearchModal, useSearchShortcut } from './components/SearchModal'
 import { HelpPanel, useHelpShortcut } from './components/HelpPanel'
-import MapExplorerView from './components/MapExplorer'
+import MapExplorerHost from './mapExplorer/MapExplorerHost'
 import { useTreeStore } from './stores/treeStore'
 import { useUIStore } from './stores/uiStore'
 import { getNodeUrlParam, parseNodeId } from './utils/nodeUrl'
@@ -14,7 +14,7 @@ import {
   clearMapViewUrlParam,
   isMapViewUrlParamSet,
   setMapExplorerLayersUrlParam,
-} from './utils/mapViewUrl'
+} from '@kartoza/map-explorer'
 import type { TreeNode } from './types'
 
 function applyUrlToTree(restoreNode: (node: TreeNode) => void) {
@@ -120,7 +120,7 @@ function App() {
         onClose={() => setIsHelpOpen(false)}
       />
       {isMapExplorerOpen && (
-        <MapExplorerView onClose={closeMapExplorer} />
+        <MapExplorerHost onClose={closeMapExplorer} />
       )}
     </>
   )

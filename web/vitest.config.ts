@@ -33,6 +33,10 @@ export default defineConfig({
         lines: 6,
       },
     },
+    // The package imports maplibre-cog-protocol, whose ESM build has
+    // extensionless relative imports that Node can't load; bundling both
+    // through Vite resolves them.
+    server: { deps: { inline: ['@kartoza/map-explorer', '@geomatico/maplibre-cog-protocol'] } },
     // Faster test execution
     pool: 'forks',
     poolOptions: {
