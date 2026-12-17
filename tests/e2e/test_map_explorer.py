@@ -34,6 +34,7 @@ pytestmark = [
 ]
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "map_explorer"
+MAPUTNIK_BUILT = (REPO_ROOT / "web" / "public" / "maputnik" / "index.html").is_file()
 
 S3_ENDPOINT = os.environ.get("E2E_S3_ENDPOINT", "http://localhost:9000")
 S3_ACCESS_KEY = os.environ.get("E2E_S3_ACCESS_KEY", "minioadmin")
@@ -173,7 +174,9 @@ def test_open_map_explorer_add_layer_and_open_style_editor(
     assert "cbConnectionId" in query
     assert query["cbStyleKey"][0].endswith("parcels/styles/default.json")
 
-    # Maputnik's own UI renders (its bundle is part of the frontend build).
-    expect(editor.get_by_text("Layout properties").first).to_be_visible(timeout=30_000)
+    # Maputnik itself is a git submodule built by `make build-maputnik`, which
+    # CI does not run. Check that its UI renders only when the bundle exists.
+    if MAPUTNIK_BUILT:
+        expect(editor.get_by_text("Layout properties").first).to_be_visible(timeout=30_000)
 
     assert not page_errors, f"Uncaught page errors: {page_errors}"
