@@ -1,0 +1,57 @@
+{
+  "version": 8,
+  "name": "parcels style",
+  "sources": {
+    "data": {
+      "type": "vector",
+      "url": "pmtiles://../parcels.pmtiles"
+    }
+  },
+  "layers": [
+    {
+      "id": "fill",
+      "type": "fill",
+      "filter": [
+        "match",
+        [
+          "geometry-type"
+        ],
+        [
+          "Polygon",
+          "MultiPolygon"
+        ],
+        true,
+        false
+      ],
+      "paint": {
+        "fill-color": [
+          "match",
+          [
+            "get",
+            "zone"
+          ],
+          "residential",
+          "#EEB348",
+          "farm",
+          "#3C7D54",
+          "reserve",
+          "#54A2CC",
+          "#8A8B8B"
+        ],
+        "fill-opacity": 0.6
+      },
+      "source": "data",
+      "source-layer": "parcels"
+    },
+    {
+      "id": "line",
+      "type": "line",
+      "paint": {
+        "line-color": "#383939",
+        "line-width": 1
+      },
+      "source": "data",
+      "source-layer": "parcels"
+    }
+  ]
+}

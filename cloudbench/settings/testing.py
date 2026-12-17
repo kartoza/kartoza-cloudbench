@@ -3,18 +3,22 @@
 Optimized for fast test execution with isolated configuration.
 """
 
+import os
 import tempfile
 
+from . import base
 from .base import *  # noqa: F401, F403
 
 # Override debug for testing
 DEBUG = False
 
-# Use in-memory SQLite for faster tests
+# In-memory SQLite for faster tests. The E2E suite runs the server in a
+# separate process, which can't share an in-memory database, so it points
+# CLOUDBENCH_TEST_DB_PATH at a file instead.
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": ":memory:",
+        "NAME": os.environ.get("CLOUDBENCH_TEST_DB_PATH", ":memory:"),
     }
 }
 
@@ -83,3 +87,12 @@ CORS_ALLOW_ALL_ORIGINS = True
 # Chunked upload test settings
 UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1MB for faster tests
 UPLOAD_MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB for tests
+
+# The E2E server (see tests/e2e/conftest.py) is called by the SPA with an API
+# token, as in production, so it needs token authentication as well. Other
+# test runs keep session-only auth.
+if os.environ.get("CLOUDBENCH_TEST_DB_PATH"):
+    REST_FRAMEWORK = {
+        **REST_FRAMEWORK,
+        "DEFAULT_AUTHENTICATION_CLASSES": base.REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"],
+    }
