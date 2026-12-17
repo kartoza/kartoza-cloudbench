@@ -89,7 +89,10 @@ def test_a_fixed_cloudnativegis_is_checked_at_its_url(settings):
     settings.CLOUDNATIVEGIS_ON_DEMAND = False
     settings.CLOUDNATIVEGIS_URL = "http://cloudnativegis-processing:8000"
 
-    with patch(f"{COMMAND}.httpx.get", return_value=httpx.Response(200)) as get:
+    # raise_for_status needs the request the response answers.
+    healthy = httpx.Response(200, request=httpx.Request("GET", "http://x/health"))
+
+    with patch(f"{COMMAND}.httpx.get", return_value=healthy) as get:
         out = check()
 
     get.assert_called_once()
