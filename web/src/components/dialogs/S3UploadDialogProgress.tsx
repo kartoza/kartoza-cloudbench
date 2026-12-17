@@ -97,6 +97,9 @@ interface S3UploadDialogProgressProps {
   inLayerPickerMode: boolean
   isUploading: boolean
   uploadProgress: number
+  // A GeoPackage's job between its upload and its layer picker - staged in
+  // the bucket, then read by CloudNativeGIS: what it's doing, or null.
+  inspectingMessage: string | null
   uploadResult: UploadResult | null
   // The conversion being followed, and (for a GeoPackage) every job its
   // confirm started, the earlier ones once finished.
@@ -116,6 +119,7 @@ export default function S3UploadDialogProgress({
   inLayerPickerMode,
   isUploading,
   uploadProgress,
+  inspectingMessage,
   uploadResult,
   conversionJob,
   conversionJobError,
@@ -249,6 +253,19 @@ export default function S3UploadDialogProgress({
             hasStripe
             isAnimated
           />
+        </Box>
+      )}
+
+      {/* A GeoPackage uploaded, being staged and read before its layers can be picked */}
+      {inspectingMessage && (
+        <Box w="100%" py={2} px={6} bg="orange.50">
+          <HStack>
+            <Icon as={FiRefreshCw} className="spin" color="orange.500" boxSize={3} />
+            <Text fontSize="xs" color="gray.700">{inspectingMessage}</Text>
+          </HStack>
+          <Text fontSize="xs" color="gray.500" mt={1}>
+            You can close this dialog: it carries on, and you can pick its layers from Jobs in the header.
+          </Text>
         </Box>
       )}
 

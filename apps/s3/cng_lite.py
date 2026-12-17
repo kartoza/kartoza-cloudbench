@@ -27,7 +27,7 @@ from django.utils import timezone
 
 from apps.core.retry import retry_if_locked, retry_transient_request
 
-from . import direct_upload, portolan, portolan_mosaic
+from . import cng_callback, direct_upload, portolan, portolan_mosaic
 from .client import get_s3_client
 from .geopackage import is_geopackage
 from .models import (
@@ -39,10 +39,16 @@ from .models import (
     CngLiteJobStatus,
     JobCancelled,
     S3Connection,
+    is_awaiting_layer_selection,
     readable_layer_error,
 )
 
 logger = logging.getLogger(__name__)
+
+# The message of a GeoPackage job whose chunked upload is still being put
+# together and sent to S3, before it's inspected (see
+# pmtiles.inspect_chunked_geopackage): a restart can't carry that on.
+STAGING_MESSAGE = "Uploading the GeoPackage to the bucket"
 
 
 def _provider_name(user):
@@ -296,17 +302,29 @@ def cancel_job(job):
         job.refresh_from_db()
         raise ValueError(f"A {job.get_status_display().lower()} conversion can't be cancelled.")
     CngLiteJob.objects.filter(depends_on=job, status=CngLiteJobStatus.PENDING).update(**cancelling)
+    was_polling = job.status == CngLiteJobStatus.POLLING
     job.refresh_from_db()
+    if was_polling:
+        # With callbacks nothing runs a job waiting for one to notice
+        # CANCELLING: finish it now (see cng_callback.after_cancel).
+        cng_callback.after_cancel(job.pk)
 
 
-def expire_stalled_job(job):
+def stalled_after():
+    """Seconds an active job may go without an update before it's taken as stalled."""
+    return settings.CLOUDNATIVEGIS_CONVERSION_TIMEOUT + 120
+
+
+def expire_stalled_job(job, background=True):
     """Fail `job` if it's active but hasn't been updated for too long.
 
     Ended through finish_job, like any failed job: on demand, its server is
     deleted first. That waits for GeoHosting, so it's done in the
-    background; without a server to delete it's ended straight away.
+    background - or here with `background` off (see sweep_conversions);
+    without a server to delete it's ended straight away. True if it was
+    this caller's to end.
     """
-    cutoff = timezone.now() - timedelta(seconds=settings.CLOUDNATIVEGIS_CONVERSION_TIMEOUT + 120)
+    cutoff = timezone.now() - timedelta(seconds=stalled_after())
     # Claimed by this request only: any other sees it updated.
     claimed = CngLiteJob.objects.filter(
         pk=job.pk,
@@ -314,13 +332,14 @@ def expire_stalled_job(job):
         updated_at__lt=cutoff,
     ).update(updated_at=timezone.now())
     if not claimed:
-        return
+        return False
     shutil.rmtree(job_directory(job.kind, job.pk), ignore_errors=True)
     job.refresh_from_db()
-    if job.deprovisions:
+    if job.deprovisions and background:
         threading.Thread(target=_end_stalled_job_in_background, args=(job.id,), daemon=True).start()
     else:
         _end_stalled_job(job)
+    return True
 
 
 def _end_stalled_job(job):
@@ -343,6 +362,56 @@ def _end_stalled_job_in_background(job_id):
         _end_stalled_job(CngLiteJob.objects.get(pk=job_id))
     except Exception:
         logger.exception("Job %s: couldn't end it after it stalled", job_id)
+    finally:
+        close_old_connections()
+
+
+def sweep_conversions():
+    """Check on every active conversion that's gone quiet; returns the threads doing it.
+
+    What the Jobs list does for its viewer's jobs (cng_callback.reconcile,
+    expire_stalled_job, expire_stalled_inspection), for everyone's - so a
+    conversion waiting for a callback that never comes, or whose thread
+    died, still times out and has its on-demand server deleted when nobody
+    has the Jobs list open. Run every minute or so by the sweep_conversions
+    command, or from the admin's jobs list.
+
+    Each job found quiet is checked in a thread of its own, done there
+    (not handed to yet another thread), so joining the threads returned
+    waits for all of it. Every check claims the job first, so this can run
+    alongside the Jobs list, a bulk coordinator and itself.
+    """
+    quiet_for = [stalled_after(), settings.CLOUDNATIVEGIS_LAYER_SELECTION_TIMEOUT]
+    if cng_callback.enabled():
+        quiet_for.append(settings.CLOUDNATIVEGIS_CALLBACK_RECONCILE_AFTER)
+    cutoff = timezone.now() - timedelta(seconds=min(quiet_for))
+    job_ids = list(
+        CngLiteJob.objects.filter(
+            status__in=ACTIVE_CNG_LITE_JOB_STATUSES, updated_at__lt=cutoff
+        ).values_list("pk", flat=True)
+    )
+    threads = [
+        threading.Thread(target=_sweep_job, args=(job_id,), daemon=True) for job_id in job_ids
+    ]
+    for thread in threads:
+        thread.start()
+    return threads
+
+
+def _sweep_job(job_id):
+    """Check on job `job_id` once, as the Jobs list does (see sweep_conversions)."""
+    close_old_connections()
+    try:
+        job = CngLiteJob.objects.filter(pk=job_id).first()
+        if job is None:
+            return
+        if is_awaiting_layer_selection(job):
+            # Nothing runs it: only a human picking its layers moves it on.
+            expire_stalled_inspection(job, background=False)
+        elif not cng_callback.reconcile(job, background=False):
+            expire_stalled_job(job, background=False)
+    except Exception:
+        logger.exception("Job %s: couldn't check on it", job_id)
     finally:
         close_old_connections()
 
@@ -413,6 +482,16 @@ class CngJobNotFound(Exception):
     It keeps jobs in memory only, for a limited time (LITE_JOB_RESULT_TTL):
     a restart of it, or results not collected in time, loses them.
     """
+
+
+class StillProcessing(Exception):  # noqa: N818 - a state, not an error
+    """CloudNativeGIS is still at it, and a callback will say when it isn't (see
+    apps.s3.cng_callback): the run ends here, the job left polling."""
+
+
+class TakenOver(Exception):  # noqa: N818 - a state, not an error
+    """Something else moved the job past polling first (a callback's run, a
+    reconcile, a restart's resume): it carries the job on, this run stops."""
 
 
 @dataclass(frozen=True)
@@ -507,13 +586,17 @@ class CNGProcessingClient:
         # Whether this run has checked the uploaded results yet: a job
         # resumed at "publishing" checks them again first.
         self._verified = False
+        # Whether this run pushed the job, and whether CloudNativeGIS took
+        # its callback then (an older version ignores it): see wait.
+        self._pushed = False
+        self._callback_accepted = False
 
     # -- Entry point ---------------------------------------------------------
 
     def run(self):
         """Run the job's remaining steps, ending it completed or failed."""
         close_old_connections()
-        steps = [self.provision, self.push, self.poll_until_done, self.verify, self.publish]
+        steps = [self.provision, self.push, self.wait, self.verify, self.publish]
         start = {
             CngLiteJobStatus.PENDING: 0,
             CngLiteJobStatus.PROVISIONING: 0,
@@ -561,6 +644,10 @@ class CNGProcessingClient:
                     index = steps.index(self.push)
                     continue
                 index += 1
+        except StillProcessing:
+            logger.info("Conversion %s: waiting for CloudNativeGIS to call back", self.job.id)
+        except TakenOver:
+            logger.info("Conversion %s: carried on elsewhere", self.job.id)
         except JobCancelled:
             logger.info("CloudNativeGIS conversion %s cancelled", self.job.id)
             self._discard_uploads()
@@ -622,6 +709,10 @@ class CNGProcessingClient:
             for layer in self.layers(names=self._layer_names())
         ]
         payload = {"source": source_url, **self.converter.payload(self.job), "uploads": uploads}
+        # Its secret is redacted from the log like any other (see CngLiteJobLog.redact).
+        callback = cng_callback.callback_for(self.job)
+        if callback:
+            payload["callback"] = callback
         endpoint = self.converter.endpoint
         started = time.monotonic()
         try:
@@ -634,6 +725,8 @@ class CNGProcessingClient:
         response.raise_for_status()
         submission = parse_json(response, "POST", endpoint)
         self._verified = False
+        self._pushed = True
+        self._callback_accepted = bool(callback) and submission.get("callback") == "accepted"
         self.update(
             status=CngLiteJobStatus.POLLING,
             cng_job_id=submission["job_id"],
@@ -646,6 +739,28 @@ class CNGProcessingClient:
             progress=20,
             message="Waiting for CloudNativeGIS to start",
         )
+
+    def wait(self):
+        """Wait for CloudNativeGIS to be done: called back, or polled until it is.
+
+        With callbacks (see apps.s3.cng_callback), it's checked once - right
+        after the push, or when a callback or a reconcile carries it on -
+        and, still processing, the run ends there (StillProcessing), the
+        job left polling: nothing waits in a thread. Past its timeout (see
+        conversion_timeout) it fails, as polling would. Polled until done
+        instead without callbacks - or when CloudNativeGIS didn't take the
+        callback this run sent it (a version without them).
+        """
+        if not cng_callback.enabled() or (self._pushed and not self._callback_accepted):
+            self.poll_until_done()
+            return
+        if self.poll():
+            return
+        if cng_callback.past_deadline(self.job.id):
+            raise TimeoutError(
+                "Timed out waiting for CloudNativeGIS to produce the converted file(s)."
+            )
+        raise StillProcessing()
 
     def poll_until_done(self):
         """poll() every CLOUDNATIVEGIS_POLL_INTERVAL until done, or time out.
@@ -708,8 +823,7 @@ class CNGProcessingClient:
             uploaded = body["outputs"].get("layers") or []
             if not uploaded:
                 raise ValueError("CloudNativeGIS uploaded no results.")
-            self.update(
-                status=CngLiteJobStatus.VERIFYING,
+            self._claim_verifying(
                 cng_results=uploaded,
                 cng_errors=body.get("errors") or [],
                 progress=82,
@@ -724,6 +838,21 @@ class CNGProcessingClient:
                 values["progress"] = 20 + round(60 * fraction)
             self.update(**values)
         return False
+
+    def _claim_verifying(self, **values):
+        """Move the job from POLLING to VERIFYING, saving `values` - unless
+        something else did first (TakenOver), or it's being cancelled."""
+        values = {"status": CngLiteJobStatus.VERIFYING, **values}
+        moved = retry_if_locked(
+            lambda: CngLiteJob.objects.filter(
+                pk=self.job.id, status=CngLiteJobStatus.POLLING
+            ).update(updated_at=timezone.now(), **values)
+        )
+        if not moved:
+            raise_if_cancelling(self.job.id)
+            raise TakenOver(f"Conversion {self.job.id} is no longer polling.")
+        for field, value in values.items():
+            setattr(self.job, field, value)
 
     def verify(self):
         """Check what CloudNativeGIS uploaded is in the bucket as it reported.
@@ -1213,7 +1342,7 @@ def cancel_inspection(job):
     _finish_idle_inspection(job, CngLiteJobStatus.CANCELLED, "Conversion cancelled")
 
 
-def expire_stalled_inspection(job):
+def expire_stalled_inspection(job, background=True):
     """Give up on a GeoPackage job left awaiting layer selection too long.
 
     Unlike a running conversion, nothing updates this job once inspection
@@ -1223,7 +1352,9 @@ def expire_stalled_inspection(job):
     given up on: an abandoned upload dialog (closed tab, no cancel) would
     otherwise leave an on-demand server running - and billed - forever,
     since there's no reaper for those yet (see GeoHosting's G5). A no-op
-    unless `job` is actually stale.
+    unless `job` is actually stale. Its server deleted in the background,
+    or here with `background` off (see sweep_conversions). True if it was
+    this caller's to give up on.
     """
     cutoff = timezone.now() - timedelta(seconds=settings.CLOUDNATIVEGIS_LAYER_SELECTION_TIMEOUT)
     claimed = (
@@ -1232,11 +1363,14 @@ def expire_stalled_inspection(job):
         .update(updated_at=timezone.now())
     )
     if not claimed:
-        return
+        return False
     job.refresh_from_db()
-    _finish_idle_inspection(
-        job, CngLiteJobStatus.CANCELLED, "Gave up waiting for layers to be picked"
-    )
+    message = "Gave up waiting for layers to be picked"
+    if background:
+        _finish_idle_inspection(job, CngLiteJobStatus.CANCELLED, message)
+    else:
+        finish_job(job, CngLiteJobStatus.CANCELLED, message=message)
+    return True
 
 
 def _finish_idle_inspection(job, outcome, message):
@@ -1307,6 +1441,19 @@ def resume_interrupted_conversions():
         .order_by("created_at")
     )
     for job in jobs:
+        if job.status == CngLiteJobStatus.INSPECTING and job.message.startswith(STAGING_MESSAGE):
+            # Its chunks were being put together and sent to S3 by a thread
+            # the restart killed (see pmtiles.inspect_chunked_geopackage):
+            # there's nothing staged to inspect.
+            logger.info("Failing %s %s: interrupted while staging", job.kind, job.id)
+            finish_job(
+                job,
+                CngLiteJobStatus.FAILED,
+                message="Upload interrupted",
+                error="CloudBench restarted while the GeoPackage was being uploaded to the "
+                "bucket. Please upload it again.",
+            )
+            continue
         if job.status == CngLiteJobStatus.INSPECTING:
             logger.info("Resuming inspecting %s %s", job.kind, job.id)
             CNGProcessingClient(job).inspect()

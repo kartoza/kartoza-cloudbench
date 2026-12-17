@@ -1,10 +1,13 @@
 """Admin registration for S3 connections and CloudNativeGIS Lite jobs."""
 
 from django.contrib import admin, messages
+from django.http import HttpResponseNotAllowed, HttpResponseRedirect
+from django.urls import path, reverse
 
 from apps.core.admin import mask_secret
 from apps.core.geohosting import GeoHostingError
 
+from .cng_lite import sweep_conversions
 from .models import CngLiteJob, CngLiteJobLog, CngLiteServer, S3Connection
 
 
@@ -66,6 +69,8 @@ class CngLiteJobLogInline(admin.TabularInline):
 class CngLiteJobAdmin(admin.ModelAdmin):
     verbose_name = "CloudNativeGIS Lite Job"
     inlines = [CngLiteJobLogInline]
+    # Adds the "Check on quiet conversions" button (sweep_conversions_view).
+    change_list_template = "admin/cloudbench_s3/cnglitejob/change_list.html"
     list_display = [
         "id",
         "kind",
@@ -117,6 +122,38 @@ class CngLiteJobAdmin(admin.ModelAdmin):
     ]
     # Encrypted at rest like S3Connection's keys - never shown in plaintext.
     exclude = ["cloudnativegis_api_token"]
+
+    def get_urls(self):
+        sweep = path(
+            "sweep/",
+            self.admin_site.admin_view(self.sweep_conversions_view),
+            name="cloudbench_s3_cnglitejob_sweep",
+        )
+        return [sweep, *super().get_urls()]
+
+    def sweep_conversions_view(self, request):
+        """Check on every quiet conversion now - what the sweep_conversions command does.
+
+        The checks run on in the background (they can wait on CloudNativeGIS
+        and GeoHosting); the list shows how they end once refreshed.
+        """
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        changelist = reverse("admin:cloudbench_s3_cnglitejob_changelist")
+        if not self.has_change_permission(request):
+            self.message_user(request, "You can't check on conversions.", level=messages.ERROR)
+            return HttpResponseRedirect(changelist)
+        count = len(sweep_conversions())
+        if count:
+            self.message_user(
+                request,
+                f"Checking on {count} quiet conversion(s) in the background: "
+                "refresh the list in a moment to see how they ended.",
+                level=messages.SUCCESS,
+            )
+        else:
+            self.message_user(request, "No conversion has gone quiet: nothing to check.")
+        return HttpResponseRedirect(changelist)
 
     @admin.display(description="CloudNativeGIS API token")
     def masked_cloudnativegis_api_token(self, obj: CngLiteJob) -> str:

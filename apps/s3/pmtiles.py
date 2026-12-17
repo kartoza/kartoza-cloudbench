@@ -3,22 +3,30 @@
 A shapefile, a GeoPackage, or a single GeoJSON, FlatGeobuf or KML/KMZ file.
 """
 
+import contextlib
+import logging
 import shutil
 import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import PurePosixPath
 
 from django.conf import settings
+from django.core.files import File
+from django.db import close_old_connections
 
 from . import portolan
 from .client import get_s3_client
 from .cng_lite import (
+    STAGING_MESSAGE,
+    CNGProcessingClient,
     Converter,
     cancel_inspection,
     check_target,
     job_directory,
     source_object_key,
     sources_directory_key,
+    update_job,
 )
 from .cng_lite import (
     inspect_conversion as inspect_cng_lite_job,
@@ -27,13 +35,20 @@ from .cng_lite import (
     run_conversion as run_cng_lite_conversion,
 )
 from .geopackage import is_geopackage, validate_geopackage
-from .models import CngLiteJob, CngLiteJobStatus
+from .models import CngLiteJob, CngLiteJobStatus, JobCancelled
+
+logger = logging.getLogger(__name__)
 
 KIND = "pmtiles"
 ENDPOINT = "api/v1/pmtiles"
 CONTENT_TYPE = "application/vnd.pmtiles"
 PARQUET_CONTENT_TYPE = "application/vnd.apache.parquet"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+GEOPACKAGE_CONTENT_TYPE = "application/geopackage+sqlite3"
+# A chunked GeoPackage being staged to S3 in the background (see
+# inspect_chunked_geopackage): how often its job reports how far it got -
+# which also keeps expire_stalled_job off it, and notices a cancellation.
+STAGE_REPORT_SECONDS = 5
 
 # Single-file vector sources, staged as they are (cng-lite reads each with
 # OGR, by its suffix): their media types.
@@ -260,6 +275,47 @@ def start_conversion(
     return job
 
 
+def _new_geopackage_job(
+    s3_client,
+    filename,
+    size,
+    key,
+    connection_id,
+    user,
+    license_id,
+    license_url,
+    replace,
+    hetzner_server_id,
+    auto_destroy,
+    instance_server,
+    **values,
+):
+    """An unsaved GeoPackage job for an upload of `filename` (`size` bytes), and its directory.
+
+    Raises TargetExists if the GeoPackage's folder already holds data and
+    `replace` isn't set (see check_target).
+    """
+    check_target(s3_client, output_key(key), filename, replace)
+    job = CngLiteJob(
+        kind=KIND,
+        owner=user,
+        connection_id=connection_id,
+        bucket=s3_client.bucket,
+        source_name=filename,
+        output_key=output_key(key),
+        input_size=size,
+        license=license_id,
+        license_url=license_url,
+        replace_existing=replace,
+        hetzner_server_id=hetzner_server_id,
+        auto_destroy=auto_destroy,
+        instance_server=instance_server,
+        **values,
+    )
+    job.source_key = source_object_key(job.output_key, job.id, PurePosixPath(filename).name)
+    return job
+
+
 def inspect_geopackage(
     uploaded_file,
     key,
@@ -285,6 +341,9 @@ def inspect_geopackage(
     layers -> PMTiles) or cog.start_geopackage_conversion (raster tables ->
     COG, for a GeoPackage that turns out to have no vector layers).
 
+    The job only exists once the whole file is in S3: for a large one, see
+    inspect_chunked_geopackage instead.
+
     Raises TargetExists if the GeoPackage's folder already holds data and
     `replace` isn't set (see check_target).
     """
@@ -295,34 +354,29 @@ def inspect_geopackage(
     validate_geopackage(uploaded_file, settings.UPLOAD_MAX_FILE_SIZE)
 
     s3_client = get_s3_client(connection_id, user)
-    check_target(s3_client, output_key(key), uploaded_file.name, replace)
-    job = CngLiteJob(
-        kind=KIND,
-        owner=user,
-        connection_id=connection_id,
-        bucket=s3_client.bucket,
-        source_name=uploaded_file.name,
-        output_key=output_key(key),
-        input_size=uploaded_file.size,
+    job = _new_geopackage_job(
+        s3_client,
+        uploaded_file.name,
+        uploaded_file.size,
+        key,
+        connection_id,
+        user,
+        license_id,
+        license_url,
+        replace,
+        hetzner_server_id,
+        auto_destroy,
+        instance_server,
         message="Waiting for layer selection",
-        license=license_id,
-        license_url=license_url,
-        replace_existing=replace,
-        hetzner_server_id=hetzner_server_id,
-        auto_destroy=auto_destroy,
-        instance_server=instance_server,
     )
     directory = job_directory(KIND, job.id)
     directory.mkdir(parents=True, mode=0o700)
     try:
-        job.source_key = source_object_key(
-            job.output_key, job.id, PurePosixPath(uploaded_file.name).name
-        )
         s3_client.client.upload_fileobj(
             uploaded_file,
             s3_client.bucket,
             job.source_key,
-            ExtraArgs={"ContentType": "application/geopackage+sqlite3"},
+            ExtraArgs={"ContentType": GEOPACKAGE_CONTENT_TYPE},
         )
         job.save()
     except Exception:
@@ -335,6 +389,155 @@ def inspect_geopackage(
     # up itself in its `finally` once the job finishes either way.
     threading.Thread(target=inspect_cng_lite_job, args=(job.id,), daemon=True).start()
     return job
+
+
+def inspect_chunked_geopackage(
+    assemble,
+    filename,
+    size,
+    key,
+    connection_id,
+    user,
+    license_id=portolan.DEFAULT_LICENSE,
+    license_url="",
+    replace=False,
+    hetzner_server_id=None,
+    auto_destroy=True,
+    instance_server=None,
+    upload_dir=None,
+):
+    """Start reading a GeoPackage uploaded in chunks; returns its job straight away.
+
+    Like inspect_geopackage, but the job is saved first - INSPECTING, "Uploading
+    the GeoPackage to the bucket" - and everything slow happens in a background
+    thread (see _stage_and_inspect): `assemble()` putting the chunks back
+    together (returns the file's path), checking it's a GeoPackage, streaming
+    it to S3, then inspecting it as inspect_geopackage does. So a large
+    GeoPackage is a job from the moment its chunks are in: the upload dialog
+    and the Jobs panel can follow it - after the browser was closed too, or
+    the request would have timed out - and cancel it. `upload_dir` (the
+    chunks' own folder) is removed once it's staged, whatever happened.
+
+    Raises ValueError, or TargetExists (see check_target), before anything
+    is saved.
+    """
+    if not CngLiteJob.is_valid():
+        raise ValueError("CloudNativeGIS is not configured.")
+    if not is_geopackage(filename):
+        raise ValueError("Select a GeoPackage (.gpkg) file.")
+    if size > settings.UPLOAD_MAX_FILE_SIZE:
+        raise ValueError("The GeoPackage exceeds the upload size limit.")
+
+    s3_client = get_s3_client(connection_id, user)
+    job = _new_geopackage_job(
+        s3_client,
+        filename,
+        size,
+        key,
+        connection_id,
+        user,
+        license_id,
+        license_url,
+        replace,
+        hetzner_server_id,
+        auto_destroy,
+        instance_server,
+        status=CngLiteJobStatus.INSPECTING,
+        progress=0,
+        message=STAGING_MESSAGE,
+    )
+    directory = job_directory(KIND, job.id)
+    directory.mkdir(parents=True, mode=0o700)
+    try:
+        job.save()
+    except Exception:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    threading.Thread(
+        target=_stage_and_inspect, args=(job.id, assemble, upload_dir), daemon=True
+    ).start()
+    return job
+
+
+def _stage_and_inspect(job_id, assemble, upload_dir):
+    """Put a chunked GeoPackage together, stage it in S3, then inspect it (see
+    inspect_chunked_geopackage). A failure or cancellation while staging ends the job."""
+    close_old_connections()
+    try:
+        job = CngLiteJob.objects.get(pk=job_id)
+        client = CNGProcessingClient(job)
+        try:
+            _stage_geopackage(job, assemble)
+        except JobCancelled:
+            client.finish(CngLiteJobStatus.CANCELLED, message="Conversion cancelled")
+            return
+        except Exception as exc:
+            logger.exception("Staging GeoPackage %s failed", job_id)
+            client.finish(
+                CngLiteJobStatus.FAILED,
+                message="Couldn't upload the GeoPackage to the bucket",
+                error=str(exc),
+            )
+            return
+        finally:
+            if upload_dir:
+                shutil.rmtree(upload_dir, ignore_errors=True)
+        client.inspect()
+    finally:
+        close_old_connections()
+
+
+def _stage_geopackage(job, assemble):
+    """Stream the assembled GeoPackage to `job.source_key`, reporting how far it got.
+
+    The upload runs in a thread of its own while this one updates the job
+    every STAGE_REPORT_SECONDS (update_job raising JobCancelled once it's
+    being cancelled): the upload's progress callback, called from boto3's
+    own threads, only counts bytes - or, once cancelled, raises to abort it.
+    """
+    path = assemble()
+    with open(path, "rb") as source:
+        validate_geopackage(File(source, name=job.source_name), settings.UPLOAD_MAX_FILE_SIZE)
+    s3_client = get_s3_client(str(job.connection_id), job.owner)
+    total = max(path.stat().st_size, 1)
+    lock = threading.Lock()
+    state = {"sent": 0, "cancelled": False}
+
+    def progress(amount):
+        with lock:
+            state["sent"] += amount
+            if state["cancelled"]:
+                raise JobCancelled(f"Conversion {job.id} was cancelled.")
+
+    def upload():
+        with open(path, "rb") as source:
+            s3_client.client.upload_fileobj(
+                source,
+                s3_client.bucket,
+                job.source_key,
+                ExtraArgs={"ContentType": GEOPACKAGE_CONTENT_TYPE},
+                Callback=progress,
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        uploading = pool.submit(upload)
+        while True:
+            try:
+                uploading.result(timeout=STAGE_REPORT_SECONDS)
+                return
+            except TimeoutError:
+                pass
+            with lock:
+                percent = min(99, state["sent"] * 100 // total)
+            try:
+                update_job(job.id, message=f"{STAGING_MESSAGE} ({percent}%)")
+            except JobCancelled:
+                with lock:
+                    state["cancelled"] = True
+                # Let the upload stop (and abort its multipart upload) first.
+                with contextlib.suppress(Exception):
+                    uploading.result()
+                raise
 
 
 def start_geopackage_conversion(job_id, user, layers):
