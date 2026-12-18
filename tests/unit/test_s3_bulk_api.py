@@ -446,6 +446,33 @@ def test_create_3857_can_be_turned_off(api, connection, s3):
     assert CngLiteBatch.objects.get().create_3857 is False
 
 
+@pytest.mark.django_db
+def test_max_z_error_defaults_to_lossless(api, connection, s3):
+    started = start(api, connection)
+
+    assert started.status_code == 202
+    assert CngLiteBatch.objects.get().max_z_error is None
+    assert started.json()["maxZError"] is None
+
+
+@pytest.mark.django_db
+def test_max_z_error_is_saved_on_the_batch(api, connection, s3):
+    started = start(api, connection, maxZError=0.01)
+
+    assert started.status_code == 202
+    assert CngLiteBatch.objects.get().max_z_error == 0.01
+    assert started.json()["maxZError"] == 0.01
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("value", ["fine", True, 0, -1, 1001])
+def test_a_bad_max_z_error_is_a_400(api, connection, s3, value):
+    response = start(api, connection, maxZError=value)
+
+    assert response.status_code == 400
+    assert not CngLiteBatch.objects.exists()
+
+
 @pytest.fixture
 def on_demand(settings):
     settings.CLOUDNATIVEGIS_ON_DEMAND = True

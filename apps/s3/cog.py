@@ -179,6 +179,7 @@ CONVERTER = Converter(
     payload=lambda job: {
         "thumbnail": True,
         "create3857": job.batch.create_3857 if job.batch_id else True,
+        **({"maxZError": job.batch.max_z_error} if job.batch_id and job.batch.max_z_error else {}),
         **({"tables": job.layers} if job.layers else {}),
     },
 )

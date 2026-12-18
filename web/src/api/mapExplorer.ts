@@ -144,9 +144,11 @@ export interface CatalogueLayerEntry {
   updated: string | null
 }
 
-// A GeoPackage: its sub-catalog and the layers/tables published from it.
+// A GeoPackage: its sub-catalog and the layers/tables published from it; or, with
+// `dataset`, a bulk upload's raster dataset and its tiles.
 export interface CatalogueGroupEntry {
   kind: 'group'
+  dataset?: boolean
   id: string
   name: string
   folder: string

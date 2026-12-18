@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 
 from apps.s3 import cng_lite, portolan
 from apps.s3.cog import (
+    CONVERTER,
     assets_for,
     output_key,
     prepare_tiff,
@@ -76,6 +77,20 @@ def test_plan_layers_omits_visual_when_the_batch_turned_3857_off():
     job.batch.create_3857 = False
     [layer] = cng_lite.plan_layers(job, [None], assets_for)
     assert [a["role"] for a in layer["assets"]] == ["data", "thumbnail"]
+
+
+def test_the_payload_asks_for_lerc_with_the_batchs_tolerance():
+    job = Mock(layers=None, batch_id="b1")
+    job.batch.create_3857 = True
+    job.batch.max_z_error = 0.01
+    assert CONVERTER.payload(job)["maxZError"] == 0.01
+
+
+def test_the_payload_keeps_cogs_lossless_without_a_tolerance():
+    batch_job = Mock(layers=None, batch_id="b1")
+    batch_job.batch.max_z_error = None
+    assert "maxZError" not in CONVERTER.payload(batch_job)
+    assert "maxZError" not in CONVERTER.payload(Mock(layers=None, batch_id=None))
 
 
 def test_plan_layers_names_a_geopackages_rasters_after_their_tables():

@@ -8,7 +8,7 @@ from botocore.exceptions import ClientError
 from django.core.cache import cache
 from rest_framework.test import APIClient
 
-from apps.s3 import layer_groups, portolan
+from apps.s3 import layer_groups, portolan, portolan_mosaic
 from apps.s3.models import S3Connection
 
 
@@ -346,3 +346,70 @@ def test_catalogue_scan_finds_point_clouds(api, serve, connection):
     assert [(e["name"], e["key"], e["format"]) for e in section["entries"]] == [
         ("autzen", "lidar/autzen.copc.laz", "copc")
     ]
+
+
+def publish_dataset(bucket, folder, tile_ids, visual=True):
+    """A bulk upload's raster dataset, as bulk_vrt.publish_raster_dataset leaves it."""
+    tiles = []
+    for tile_id in tile_ids:
+        tile = {
+            "id": tile_id,
+            "title": tile_id.title(),
+            "bbox": [1, 2, 3, 4],
+            "datetime": "2026-12-18T10:00:00Z",
+            "data": {"filename": f"{tile_id}.tif", "file": None},
+        }
+        if visual:
+            tile["visual"] = {"filename": f"{tile_id}_3857.tif", "file": None}
+        item = portolan_mosaic.build_item_json(folder=folder, tile=tile)
+        bucket.objects[f"{folder}/{tile_id}/{tile_id}.json"] = portolan_mosaic.dumps(item)
+        tiles.append(tile)
+    collection = portolan_mosaic.build_collection_json(
+        folder=folder,
+        title=portolan.prettify(folder),
+        license_id="CC-BY-4.0",
+        license_url="",
+        provider_name="admin",
+        host=None,
+        tiles=tiles,
+        vrt={"filename": f"{folder}.vrt", "file": None},
+        visual=None,
+        thumbnail={"filename": "thumbnail.png", "file": None},
+    )
+    bucket.objects[f"{folder}/collection.json"] = portolan_mosaic.dumps(collection)
+    portolan.ensure_root_catalog(bucket, folder=folder, title=collection["title"])
+
+
+@pytest.mark.django_db
+def test_catalogue_lists_a_raster_dataset_as_a_group_of_its_tiles(api, serve, connection):
+    bucket = castelo_bucket()
+    publish_dataset(bucket, "waterdiepte", ["tile-a", "tile-b"])
+    serve(bucket)
+
+    [section] = api.get("/api/s3/catalogue").json()
+
+    [dataset] = [entry for entry in section["entries"] if entry.get("dataset")]
+    assert dataset["kind"] == "group"
+    assert dataset["id"] == f"{connection.id}:waterdiepte"
+    assert (dataset["name"], dataset["itemCount"]) == ("Waterdiepte", 2)
+    assert dataset["thumbnailKey"] == "waterdiepte/thumbnail.png"
+    assert dataset["sourceKey"] is None
+    assert [
+        (tile["name"], tile["key"], tile["format"], tile["thumbnailKey"])
+        for tile in dataset["layers"]
+    ] == [
+        ("Tile-A", "waterdiepte/tile-a/tile-a_3857.tif", "cog", "waterdiepte/tile-a/thumbnail.png"),
+        ("Tile-B", "waterdiepte/tile-b/tile-b_3857.tif", "cog", "waterdiepte/tile-b/thumbnail.png"),
+    ]
+
+
+@pytest.mark.django_db
+def test_a_raster_dataset_without_web_copies_points_at_its_tiles_data(api, serve, connection):
+    bucket = FakeBucket()
+    publish_dataset(bucket, "waterdiepte", ["tile-a"], visual=False)
+    serve(bucket)
+
+    [section] = api.get("/api/s3/catalogue").json()
+
+    [dataset] = section["entries"]
+    assert [tile["key"] for tile in dataset["layers"]] == ["waterdiepte/tile-a/tile-a.tif"]

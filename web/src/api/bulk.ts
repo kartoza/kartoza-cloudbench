@@ -60,6 +60,8 @@ export interface BulkOptions {
   // Also produce each GeoTIFF's EPSG:3857 reprojection, needed to view it in Map
   // Explorer. On by default; off saves conversion time for tifs that don't need that.
   create3857?: boolean
+  // Store floating-point GeoTIFFs with LERC, each value within this of the original; null = lossless.
+  maxZError?: number | null
   // Also publish a VRT collection `vrtName` of the converted GeoTIFFs (two or more).
   createVrt?: boolean
   vrtName?: string
@@ -128,6 +130,7 @@ export interface BulkBatchSummary {
   status: BulkBatchStatus
   concurrency: number
   onExists: OnExists
+  maxZError?: number | null
   // Null when no VRT was asked for.
   vrt?: BulkVrt | null
   // Null unless its GeoTIFFs make one dataset.
