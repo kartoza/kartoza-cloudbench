@@ -25,21 +25,22 @@ from urllib.parse import quote
 import duckdb
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.files import File
 from django.core.validators import URLValidator, validate_email
 from django.db.models import Q
 from django.http import StreamingHttpResponse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.authentication import TokenAuthentication
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.geohosting import GeoHostingClient, GeoHostingError
 from apps.core.sso_auth import QueryTokenAuthentication, SignedSSOTokenAuthentication
+from apps.upload.models import UploadSession
 from apps.upload.views import _assemble_file, _get_session
 
-from . import layer_groups, portolan, portolan_verify
+from . import cng_callback, layer_groups, portolan, portolan_verify
 from .client import S3Client, S3ClientManager, get_s3_client
 from .cng_lite import (
     TargetExists,
@@ -69,6 +70,7 @@ from .models import (
 from .mosaic import start_mosaic
 from .pmtiles import (
     cancel_geopackage_inspection,
+    inspect_chunked_geopackage,
     inspect_geopackage,
     prepare_shapefile,
     start_geopackage_conversion,
@@ -1197,6 +1199,10 @@ def _recent_conversion_jobs(user):
         .order_by("-created_at")[:RECENT_JOBS_LIMIT]
     )
     for job in jobs:
+        # A conversion waiting on a CloudNativeGIS callback that hasn't come
+        # is asked about first (see cng_callback.reconcile) - which also
+        # keeps it from looking stalled while that check runs.
+        cng_callback.reconcile(job)
         # Awaiting layer selection has its own, longer timeout (above) -
         # expire_stalled_job's shorter one is for a conversion actually
         # running, which this isn't.
@@ -1310,6 +1316,45 @@ class S3ConversionJobsView(APIView):
             return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
         job.refresh_from_db()
         return Response(job.to_dict(), status=status.HTTP_202_ACCEPTED)
+
+
+class CngCallbackView(APIView):
+    """CloudNativeGIS calling back about a conversion (see apps.s3.cng_callback).
+
+    No user, session or token: a callback is authenticated by its signature
+    alone - HMAC-SHA256 with the job's own secret, over its timestamp and
+    body - checked before its body is even parsed. 204 once taken, whether
+    or not it changed anything (a late or repeated one doesn't); 401 for a
+    bad or stale signature, the same whether or not the job exists; 400
+    for a signed body that isn't a callback.
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request, job_id):
+        try:
+            length = int(request.META.get("CONTENT_LENGTH") or 0)
+        except ValueError:
+            length = 0
+        if length > cng_callback.MAX_BODY_BYTES:
+            return Response(status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        body = request.body
+        if len(body) > cng_callback.MAX_BODY_BYTES:
+            return Response(status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        if not cng_callback.verify(
+            str(job_id),
+            request.headers.get(cng_callback.TIMESTAMP_HEADER),
+            request.headers.get(cng_callback.SIGNATURE_HEADER),
+            body,
+        ):
+            return Response({"error": "Bad signature"}, status=status.HTTP_401_UNAUTHORIZED)
+        try:
+            event = cng_callback.parse(body)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        cng_callback.handle(job_id, event)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class S3UploadView(APIView):
@@ -1542,14 +1587,22 @@ class S3GeoPackageInspectView(APIView):
 
 
 class S3GeoPackageInspectCompleteView(APIView):
-    """Finish a chunked GeoPackage upload: assemble it and start reading it."""
+    """Finish a chunked GeoPackage upload: start putting it together and reading it.
+
+    Answers as soon as its job exists (202, INSPECTING): putting the chunks
+    back together and streaming them to S3 - minutes, for a large
+    GeoPackage - happen in the background (see
+    pmtiles.inspect_chunked_geopackage), so the job can be followed (GET
+    /s3/conversion/jobs/<jobId>, or the Jobs panel) after the browser was
+    closed too, and no worker or proxy timeout cuts it short.
+    """
 
     def post(self, request, conn_id):
         session_id = request.data.get("sessionId")
         if not session_id:
             return Response({"error": "sessionId is required"}, status=status.HTTP_400_BAD_REQUEST)
         session = _get_session(session_id)
-        if not session:
+        if not session or session.completed:
             return Response({"error": "Upload session not found"}, status=status.HTTP_404_NOT_FOUND)
         if not session.is_complete():
             missing = session.total_chunks - len(session.received_chunks)
@@ -1564,30 +1617,37 @@ class S3GeoPackageInspectCompleteView(APIView):
                 {"error": "License URL must be a valid http(s) URL"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # Claimed by this request only: a second "complete" of the same
+        # upload (a retry, a double click) would start a second job on it.
+        if not UploadSession.objects.filter(pk=session.pk, completed=False).update(completed=True):
+            return Response({"error": "Upload session not found"}, status=status.HTTP_404_NOT_FOUND)
+        upload_dir = Path(session.upload_dir)
         try:
-            file_path = _assemble_file(session)
-            with open(file_path, "rb") as fh:
-                job = inspect_geopackage(
-                    File(fh, name=session.filename),
-                    key,
-                    conn_id,
-                    request.user,
-                    license_id,
-                    license_url,
-                    replace=_wants_replace(request.data),
-                    **_requested_server(request.data, request.user),
-                )
+            job = inspect_chunked_geopackage(
+                lambda: _assemble_file(session),
+                session.filename,
+                session.file_size,
+                key,
+                conn_id,
+                request.user,
+                license_id,
+                license_url,
+                replace=_wants_replace(request.data),
+                upload_dir=upload_dir,
+                **_requested_server(request.data, request.user),
+            )
         except TargetExists as exc:
+            shutil.rmtree(upload_dir, ignore_errors=True)
             return _target_exists_response(exc)
         except ValueError as exc:
+            shutil.rmtree(upload_dir, ignore_errors=True)
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
+            shutil.rmtree(upload_dir, ignore_errors=True)
             return Response(
-                {"error": f"Failed to assemble upload: {str(e)}"},
+                {"error": f"Failed to start reading the upload: {str(e)}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
-        finally:
-            shutil.rmtree(Path(session.upload_dir), ignore_errors=True)
         return Response(
             {"jobId": str(job.id), "key": job.output_key}, status=status.HTTP_202_ACCEPTED
         )
