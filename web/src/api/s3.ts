@@ -82,28 +82,30 @@ interface S3ObjectListResponse {
     isDirectory?: boolean
   }>
   prefixes: string[]
+  isTruncated?: boolean
+  nextContinuationToken?: string
 }
 
 export async function getS3Objects(connectionId: string, prefix = ''): Promise<S3Object[]> {
-  const url = prefix
-    ? `${API_BASE}/s3/objects/${connectionId}?prefix=${encodeURIComponent(prefix)}`
-    : `${API_BASE}/s3/objects/${connectionId}`
-  const response = await fetch(url)
-  const data = await handleResponse<S3ObjectListResponse>(response)
+  const folders: S3Object[] = []
+  const files: S3Object[] = []
+  let continuationToken: string | undefined
+  do {
+    const params = new URLSearchParams()
+    if (prefix) params.set('prefix', prefix)
+    if (continuationToken) params.set('continuationToken', continuationToken)
+    const query = params.toString()
+    const response = await fetch(`${API_BASE}/s3/objects/${connectionId}${query ? `?${query}` : ''}`)
+    const data = await handleResponse<S3ObjectListResponse>(response)
 
-  const folders: S3Object[] = data.prefixes.map((prefixKey) => ({
-    key: prefixKey,
-    size: 0,
-    lastModified: '',
-    isFolder: true,
-  }))
-  const files: S3Object[] = data.objects.map((obj) => ({
-    key: obj.key,
-    size: obj.size,
-    lastModified: obj.lastModified,
-    etag: obj.etag,
-    isFolder: false,
-  }))
+    for (const prefixKey of data.prefixes) {
+      folders.push({ key: prefixKey, size: 0, lastModified: '', isFolder: true })
+    }
+    for (const obj of data.objects) {
+      files.push({ key: obj.key, size: obj.size, lastModified: obj.lastModified, etag: obj.etag, isFolder: false })
+    }
+    continuationToken = data.isTruncated ? data.nextContinuationToken : undefined
+  } while (continuationToken)
   return [...folders, ...files]
 }
 

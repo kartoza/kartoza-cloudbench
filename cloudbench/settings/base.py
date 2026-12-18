@@ -242,6 +242,10 @@ CLOUDNATIVEGIS_BULK_MAX_CONCURRENCY = max(
 CLOUDNATIVEGIS_BULK_MAX_SERVERS = max(
     1, int(os.environ.get("CLOUDNATIVEGIS_BULK_MAX_SERVERS", "5"))
 )
+
+# The most files of a folder a bulk upload lists
+CLOUDNATIVEGIS_BULK_MAX_FILES = max(1, int(os.environ.get("CLOUDNATIVEGIS_BULK_MAX_FILES", "1000")))
+
 # How long a batch may sit cancelling with no job of its own updated before
 # restart_batch (apps.s3.bulk) will finish it off as cancelled itself, rather
 # than risk racing whatever might still be driving it. Normally a cancel

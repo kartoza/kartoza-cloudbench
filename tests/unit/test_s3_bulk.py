@@ -179,7 +179,7 @@ def test_preview_says_what_each_file_becomes(owner, connection, s3):
 
     assert result["prefix"] == "incoming/"
     assert result["truncated"] is False
-    assert result["limits"] == {"maxConcurrency": 3, "onDemand": False}
+    assert result["limits"] == {"maxConcurrency": 3, "maxFiles": 500, "onDemand": False}
     files = {f["name"]: f for f in result["files"]}
     assert set(files) == {"districts.zip", "dem.tif", "survey.laz", "buildings.shp", "notes.txt"}
     assert (files["districts.zip"]["kind"], files["districts.zip"]["size"]) == ("pmtiles", 7)
@@ -231,13 +231,29 @@ def test_preview_refuses_a_catalog_and_the_whole_bucket(owner, connection, s3):
 
 
 @pytest.mark.django_db
-def test_preview_stops_at_its_limit(owner, connection, s3):
-    seed(s3, [f"layer-{i:03}.zip" for i in range(bulk.PREVIEW_LIMIT + 5)], size=1)
+def test_preview_stops_at_its_limit(owner, connection, s3, settings):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 3
+    seed(s3, [f"layer-{i:03}.zip" for i in range(8)], size=1)
 
     result = bulk.preview(owner, str(connection.id), "incoming/")
 
-    assert len(result["files"]) == bulk.PREVIEW_LIMIT
+    # The first ones by key.
+    assert [f["name"] for f in result["files"]] == [
+        "layer-000.zip",
+        "layer-001.zip",
+        "layer-002.zip",
+    ]
     assert result["truncated"] is True
+    assert result["limits"]["maxFiles"] == 3
+
+
+@pytest.mark.django_db
+def test_a_file_past_the_limit_cant_be_started(owner, connection, s3, settings):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 3
+    seed(s3, [f"layer-{i:03}.zip" for i in range(8)], size=1)
+
+    with pytest.raises(ValueError, match="isn't in incoming/"):
+        start(owner, connection, ["layer-000.zip", "layer-005.zip"])
 
 
 def catalogued_bucket(s3):

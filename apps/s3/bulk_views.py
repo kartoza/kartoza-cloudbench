@@ -186,7 +186,11 @@ class S3BulkListView(APIView):
     """The user's bulk uploads."""
 
     def get(self, request):
-        """GET -> the running ones and those finished in the last 24 h, newest first."""
+        """GET -> the running ones and those finished in the last 24 h, newest first.
+
+        Each summed up (counts, progress), not layer by layer: the Jobs panel
+        polls this every few seconds. GET bulk/<id> has the layers.
+        """
         batches = (
             CngLiteBatch.objects.filter(owner=request.user)
             .filter(
@@ -195,7 +199,7 @@ class S3BulkListView(APIView):
             )
             .order_by("-created_at")[:RECENT_BATCHES_LIMIT]
         )
-        return Response([batch.to_dict() for batch in batches])
+        return Response([batch.to_dict(with_jobs=False) for batch in batches])
 
 
 class S3BulkDetailView(APIView):

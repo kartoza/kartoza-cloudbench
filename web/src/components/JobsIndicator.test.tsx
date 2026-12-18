@@ -3,7 +3,7 @@ import { render, screen, waitFor, act, fireEvent } from '@testing-library/react'
 import { ChakraProvider } from '@chakra-ui/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ConversionJob } from '../types'
-import type { BulkBatch } from '../api/bulk'
+import type { BulkBatchSummary } from '../api/bulk'
 import { useUIStore } from '../stores/uiStore'
 
 const toast = vi.fn()
@@ -114,7 +114,10 @@ describe('JobsIndicator', () => {
   })
 
   describe('bulk uploads', () => {
-    function batch(status: BulkBatch['status'], extra: Partial<BulkBatch> = {}): BulkBatch {
+    // Two layers, summed up as the list gives them: running, one at 50% and
+    // one waiting; or both completed.
+    function batch(status: BulkBatchSummary['status'], extra: Partial<BulkBatchSummary> = {}): BulkBatchSummary {
+      const running = status === 'running'
       return {
         id: 'b-1',
         connectionId: 'c1',
@@ -124,24 +127,16 @@ describe('JobsIndicator', () => {
         onExists: 'skip',
         createdAt: new Date().toISOString(),
         completedAt: null,
-        jobs: [
-          {
-            key: 'k1',
-            name: 'a.zip',
-            kind: 'pmtiles',
-            status: status === 'running' ? 'running' : 'completed',
-            progress: 50,
-            message: 'x',
-          },
-          {
-            key: 'k2',
-            name: 'b.tif',
-            kind: 'cog',
-            status: status === 'running' ? 'queued' : 'completed',
-            progress: 0,
-            message: 'x',
-          },
-        ],
+        counts: {
+          total: 2,
+          waiting: running ? 1 : 0,
+          running: running ? 1 : 0,
+          completed: running ? 0 : 2,
+          failed: 0,
+          skipped: 0,
+          cancelled: 0,
+        },
+        progress: running ? 25 : 100,
         ...extra,
       }
     }

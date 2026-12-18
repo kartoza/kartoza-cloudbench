@@ -15,8 +15,16 @@ import posixpath
 import re
 import threading
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlparse
+
+from django.conf import settings
+
+try:
+    import fcntl
+except ImportError:  # Windows: no flock - the thread lock alone, see _CatalogLock
+    fcntl = None
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +39,61 @@ STYLE_KEY = "styles/default.json"
 _SHA256_MULTIHASH_PREFIX = "1220"
 CATALOG_KEY = "catalog.json"
 
-_CATALOG_LOCK = threading.RLock()
+
+class _CatalogLock:
+    """Catalog read-modify-writes one at a time - across threads *and* processes."""
+
+    def __init__(self):
+        self._thread_lock = threading.RLock()
+        self._depth = 0
+        self._file = None
+
+    def __enter__(self):
+        self._thread_lock.acquire()
+        try:
+            if self._depth == 0:
+                self._file = _lock_catalog_file()
+            self._depth += 1
+        except BaseException:
+            self._thread_lock.release()
+            raise
+        return self
+
+    def __exit__(self, *_exc):
+        try:
+            self._depth -= 1
+            if self._depth == 0 and self._file is not None:
+                self._file.close()  # closing it releases the flock
+                self._file = None
+        finally:
+            self._thread_lock.release()
+        return False
+
+
+def catalog_lock_path() -> Path:
+    return Path(settings.CLOUDBENCH_CACHE_DIR) / "locks" / "portolan-catalog.lock"
+
+
+def _lock_catalog_file():
+    """An open file holding the exclusive flock, waited for; None if there's no flock."""
+    if fcntl is None:
+        return None
+    path = catalog_lock_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+b")
+    except OSError:
+        logger.warning("Can't open %s: catalog updates locked per process only", path)
+        return None
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
+_CATALOG_LOCK = _CatalogLock()
 
 # SPDX ids offered in the upload dialog; "other" is the safe default when
 # the uploader doesn't know (or the source data doesn't specify) a license,

@@ -394,7 +394,8 @@ function ReviewStep({
             </HStack>
             {preview.truncated && (
               <Text fontSize="xs" color="orange.600" mb={2}>
-                This folder holds more files than are listed here: convert the rest in another batch.
+                This folder holds more than {limits.maxFiles} files: only the first {limits.maxFiles} are
+                listed here. Convert the rest in another batch.
               </Text>
             )}
             <Box border="1px solid" borderColor="gray.200" borderRadius="lg" maxH="230px" overflowY="auto">

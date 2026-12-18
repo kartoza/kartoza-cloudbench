@@ -267,6 +267,36 @@ def test_list_has_running_and_recent_batches_only(api, connection, owner, s3):
 
 
 @pytest.mark.django_db
+def test_the_list_sums_each_batch_up_without_its_layers(api, connection, s3):
+    batch_id = start(api, connection).json()["id"]  # a.zip and b.tif
+    CngLiteJob.objects.filter(source_name="a.zip").update(
+        status=CngLiteJobStatus.POLLING, progress=40
+    )
+    CngLiteBatch.objects.filter(pk=batch_id).update(
+        skipped=[{"key": "incoming/c.laz", "name": "c.laz", "kind": "copc", "reason": "Exists"}]
+    )
+
+    [listed] = api.get(URL).json()
+    detail = api.get(f"{URL}/{batch_id}").json()
+
+    # What the Jobs panel polls: not every layer of a batch of 1,000.
+    assert "jobs" not in listed
+    assert listed["counts"] == {
+        "total": 3,
+        "waiting": 1,
+        "running": 1,
+        "completed": 0,
+        "failed": 0,
+        "skipped": 1,
+        "cancelled": 0,
+    }
+    assert listed["progress"] == round((40 + 0 + 100) / 3)
+    # The same as its layers sum up to.
+    assert (detail["counts"], detail["progress"]) == (listed["counts"], listed["progress"])
+    assert len(detail["jobs"]) == 3
+
+
+@pytest.mark.django_db
 def test_cancel(api, connection, s3):
     batch_id = start(api, connection).json()["id"]
 
