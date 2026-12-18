@@ -69,6 +69,8 @@ export interface BulkOptions {
   // them at most - and whether they are deleted once the batch doesn't need them.
   serverTypeId?: number
   autoDestroy?: boolean
+  // The preview page the files were chosen from: the folder's files after this key.
+  startAfter?: string
 }
 
 export type BulkJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped'
@@ -180,12 +182,13 @@ export async function previewBulk(
   prefix: string,
   destination: BulkDestination = 'beside',
   destinationPrefix = '',
-  sourceConnectionId?: string
+  sourceConnectionId?: string,
+  startAfter = ''
 ): Promise<BulkPreview> {
   const response = await fetch(`${API_BASE}/s3/bulk/preview/${encodeURIComponent(connectionId)}`, {
     method: 'POST',
     headers: JSON_HEADERS,
-    body: JSON.stringify({ prefix, destination, destinationPrefix, sourceConnectionId }),
+    body: JSON.stringify({ prefix, destination, destinationPrefix, sourceConnectionId, startAfter }),
   })
   return handleResponse(response)
 }

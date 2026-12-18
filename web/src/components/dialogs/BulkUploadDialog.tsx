@@ -312,14 +312,20 @@ function ReviewStep({
   // The destination folder decides which layers already exist, so the folder is
   // read again with it - once it's typed (on blur), not on every key.
   const [applied, setApplied] = useState<{ mode: BulkDestination; prefix: string }>({ mode: 'root', prefix: '' })
+  // A folder of more than maxFiles files is converted a page at a time: each page
+  // starts after the last key of the one before.
+  const [pages, setPages] = useState<string[]>([])
+  const startAfter = pages[pages.length - 1] ?? ''
   const {
     data: preview,
     isLoading,
+    isFetching,
+    isPlaceholderData,
     isError,
     error,
   } = useQuery({
-    queryKey: ['bulkPreview', connectionId, sourceId, prefix, applied.mode, applied.prefix],
-    queryFn: () => previewBulk(connectionId, prefix, applied.mode, applied.prefix, sourceId),
+    queryKey: ['bulkPreview', connectionId, sourceId, prefix, applied.mode, applied.prefix, startAfter],
+    queryFn: () => previewBulk(connectionId, prefix, applied.mode, applied.prefix, sourceId, startAfter),
     placeholderData: keepPreviousData,
   })
   const [selected, setSelected] = useState<Set<string> | null>(null)
@@ -343,6 +349,11 @@ function ReviewStep({
   const chosen = selected ?? allKeys
   const limits = preview?.limits
   const slots = Math.min(concurrency, Math.max(chosen.size, 1))
+  const lastKey = preview?.files[preview.files.length - 1]?.key
+  const turnPage = (next: string[]) => {
+    setSelected(null)
+    setPages(next)
+  }
   // On demand, the servers are started as the type picked here (the cheapest in stock by
   // default; one out of stock is listed but can't be picked), and deleted when not needed
   // unless kept.
@@ -376,6 +387,7 @@ function ReviewStep({
   const chosenRasters = rasters.filter((file) => chosen.has(file.key)).length
   const makesVrt = createVrt && chosenRasters >= 2
   const canStart =
+    !isPlaceholderData &&
     chosen.size > 0 &&
     (destination !== 'folder' || destinationPrefix.trim() !== '') &&
     (!makesVrt || vrtName.trim() !== '') &&
@@ -398,6 +410,7 @@ function ReviewStep({
       vrtName: makesVrt ? vrtName.trim() : '',
       serverTypeId: limits?.onDemand ? pickedServerId : undefined,
       autoDestroy: limits?.onDemand ? autoDestroy : undefined,
+      startAfter: startAfter || undefined,
     })
 
   if (isLoading) {
@@ -446,13 +459,36 @@ function ReviewStep({
                 Select all
               </Checkbox>
             </HStack>
-            {preview.truncated && (
-              <Text fontSize="xs" color="orange.600" mb={2}>
-                This folder holds more than {limits.maxFiles} files: only the first {limits.maxFiles} are
-                listed here. Convert the rest in another batch.
-              </Text>
+            {(preview.truncated || pages.length > 0) && (
+              <HStack justify="space-between" mb={2} spacing={3} data-testid="bulk-pages">
+                <Text fontSize="xs" color="orange.600">
+                  This folder holds more than {limits.maxFiles} files. Files {pages.length * limits.maxFiles + 1}–
+                  {pages.length * limits.maxFiles + preview.files.length} are listed: convert them, then come back
+                  for the next ones.
+                </Text>
+                <HStack spacing={2} flexShrink={0}>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    isDisabled={pages.length === 0 || isFetching}
+                    onClick={() => turnPage(pages.slice(0, -1))}
+                  >
+                    Previous files
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    colorScheme="orange"
+                    isDisabled={!preview.truncated || !lastKey || isFetching}
+                    onClick={() => lastKey && turnPage([...pages, lastKey])}
+                  >
+                    Next files
+                  </Button>
+                </HStack>
+              </HStack>
             )}
             <WindowedList
+              key={startAfter}
               items={convertible}
               rowHeight={FILE_ROW_HEIGHT}
               height={230}

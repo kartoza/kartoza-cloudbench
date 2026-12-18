@@ -671,6 +671,52 @@ def test_building_the_dataset_again_replaces_it(tile_batch, s3, scratch):
     assert (state["state"], state["count"]) == ("done", 3)
 
 
+def next_page_batch(batch):
+    return CngLiteBatch.objects.create(
+        owner=batch.owner,
+        connection=batch.connection,
+        source_prefix=batch.source_prefix,
+        destination_prefix=batch.destination_prefix,
+        license=batch.license,
+        raster_dataset={"state": "pending"},
+    )
+
+
+def item_links(s3):
+    collection = s3.json(f"{DATASET_FOLDER}/collection.json")
+    return [link["href"] for link in collection["links"] if link["rel"] == "item"]
+
+
+@pytest.mark.django_db
+def test_a_later_batch_grows_the_dataset_instead_of_replacing_it(tile_batch, s3, scratch):
+    convert_tile(tile_batch, s3, scratch, "a", west=300000)
+    convert_tile(tile_batch, s3, scratch, "b", west=301000)
+    assert bulk_vrt.publish_raster_dataset(tile_batch)["state"] == "done"
+    second = next_page_batch(tile_batch)
+    convert_tile(second, s3, scratch, "c", west=302000)
+
+    state = bulk_vrt.publish_raster_dataset(second)
+
+    assert (state["state"], state["count"]) == ("done", 3)
+    assert item_links(s3) == ["./a/a.json", "./b/b.json", "./c/c.json"]
+    vrt = s3.objects[f"{DATASET_FOLDER}/{DATASET_FOLDER.rsplit('/', 1)[-1]}.vrt"].decode()
+    assert all(f"{name}/{name}.tif" in vrt for name in ("a", "b", "c"))
+
+
+@pytest.mark.django_db
+def test_a_tile_converted_again_by_a_later_batch_stays_one_tile(tile_batch, s3, scratch):
+    convert_tile(tile_batch, s3, scratch, "a", west=300000)
+    convert_tile(tile_batch, s3, scratch, "b", west=301000)
+    assert bulk_vrt.publish_raster_dataset(tile_batch)["state"] == "done"
+    second = next_page_batch(tile_batch)
+    convert_tile(second, s3, scratch, "b", west=301000)
+
+    state = bulk_vrt.publish_raster_dataset(second)
+
+    assert (state["state"], state["count"]) == ("done", 2)
+    assert item_links(s3) == ["./a/a.json", "./b/b.json"]
+
+
 # -- a large VRT's low-resolution overview (apps.s3.bulk_vrt.publish_overview) --
 
 

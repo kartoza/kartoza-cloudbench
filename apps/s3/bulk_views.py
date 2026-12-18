@@ -105,7 +105,9 @@ class S3BulkPreviewView(APIView):
     """What bulk upload would do with a folder of a connection's bucket."""
 
     def post(self, request, conn_id):
-        """POST {prefix, destination, destinationPrefix, recursive, sourceConnectionId} -> the folder's files.
+        """POST {prefix, destination, destinationPrefix, recursive, sourceConnectionId, startAfter}.
+
+        -> the folder's files, those after key `startAfter` if given.
 
         The layers would go into the URL's connection; `prefix` is a folder of
         `sourceConnectionId`'s bucket, if given (else of the same).
@@ -128,6 +130,7 @@ class S3BulkPreviewView(APIView):
                     str(data.get("prefix") or ""),
                     recursive=bool(data.get("recursive")),
                     source_connection_id=source_id,
+                    start_after=str(data.get("startAfter") or ""),
                     **_destination(data),
                 )
             )
@@ -146,7 +149,8 @@ class S3BulkStartView(APIView):
         {prefix, files: [keys from the preview], concurrency, license,
         licenseUrl, destination: "beside" | "root" | "folder", destinationPrefix,
         onExists: "skip" | "replace" | "stop", recursive, sourceConnectionId,
-        create3857, maxZError, createVrt, vrtName, serverTypeId, autoDestroy}.
+        create3857, maxZError, createVrt, vrtName, serverTypeId, autoDestroy,
+        startAfter}. `startAfter` is the preview page's: the files are chosen from it.
         `create3857` (default true) also produces each GeoTIFF's EPSG:3857
         reprojection, needed to view it in Map Explorer. `maxZError` stores
         floating-point GeoTIFFs with LERC within that tolerance (left out:
@@ -189,6 +193,7 @@ class S3BulkStartView(APIView):
                 vrt_name=str(data.get("vrtName") or ""),
                 server_type_id=_requested_server_type_id(data),
                 auto_destroy=_requested_auto_destroy(data),
+                start_after=str(data.get("startAfter") or ""),
                 **_destination(data),
             )
         except ValueError as exc:

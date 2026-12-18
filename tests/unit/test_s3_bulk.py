@@ -257,6 +257,48 @@ def test_a_file_past_the_limit_cant_be_started(owner, connection, s3, settings):
         start(owner, connection, ["layer-000.zip", "layer-005.zip"])
 
 
+@pytest.mark.django_db
+def test_preview_lists_the_next_page_after_a_key(owner, connection, s3, settings):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 3
+    seed(s3, [f"layer-{i:03}.zip" for i in range(8)], size=1)
+
+    second = bulk.preview(
+        owner, str(connection.id), "incoming/", start_after="incoming/layer-002.zip"
+    )
+    last = bulk.preview(
+        owner, str(connection.id), "incoming/", start_after="incoming/layer-005.zip"
+    )
+
+    assert [f["name"] for f in second["files"]] == [
+        "layer-003.zip",
+        "layer-004.zip",
+        "layer-005.zip",
+    ]
+    assert second["truncated"] is True
+    assert [f["name"] for f in last["files"]] == ["layer-006.zip", "layer-007.zip"]
+    assert last["truncated"] is False
+
+
+@pytest.mark.django_db
+def test_a_batch_starts_from_the_page_its_files_were_chosen_from(
+    owner, connection, s3, settings, manual
+):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 3
+    seed(s3, [f"layer-{i:03}.zip" for i in range(8)], size=1)
+
+    batch = start(
+        owner,
+        connection,
+        ["layer-003.zip", "layer-005.zip"],
+        start_after="incoming/layer-002.zip",
+    )
+
+    assert sorted(batch.jobs.values_list("source_name", flat=True)) == [
+        "layer-003.zip",
+        "layer-005.zip",
+    ]
+
+
 def catalogued_bucket(s3):
     """A bucket with source folders, and what CloudBench wrote: layers, a group, sources."""
     seed(s3, ["a.zip"], prefix="incoming/")
@@ -1526,6 +1568,33 @@ def test_one_raster_doesnt_form_a_dataset(owner, connection, s3, manual):
     batch = start(owner, connection, ["a.tif"], destination="folder", destination_prefix="out/")
 
     assert batch.raster_dataset == {}
+
+
+def a_dataset_in(s3, folder):
+    s3.objects[f"{folder}/collection.json"] = json.dumps(
+        {"links": [{"rel": "item", "href": "./x/x.json"}]}
+    ).encode()
+
+
+@pytest.mark.django_db
+def test_one_raster_grows_a_dataset_its_folder_already_holds(owner, connection, s3, manual):
+    seed(s3, ["c.tif"])
+    a_dataset_in(s3, "out")
+
+    batch = start(owner, connection, ["c.tif"], destination="folder", destination_prefix="out/")
+
+    assert batch.raster_dataset == {"state": "pending"}
+
+
+@pytest.mark.django_db
+def test_root_takes_one_raster_into_the_dataset_an_earlier_page_made(owner, connection, s3, manual):
+    seed(s3, ["c.tif"])
+    a_dataset_in(s3, "incoming-dataset")
+
+    batch = start(owner, connection, ["c.tif"], destination="root")
+
+    assert batch.raster_dataset == {"state": "pending"}
+    assert batch.destination_prefix == "incoming-dataset/"
 
 
 # -- the EPSG:3857 reprojection of a batch's GeoTIFFs ------------------------------------

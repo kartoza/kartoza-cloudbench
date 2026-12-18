@@ -157,15 +157,18 @@ def job_key(key, mode="beside", destination_prefix=""):
     return key
 
 
-def _list_files(s3_client, prefix, recursive):
+def _list_files(s3_client, prefix, recursive, start_after=""):
     """The files in `prefix` ((key, size)), whether there were more than the limit, and
     the published folders among them (those holding a catalog.json or collection.json).
 
-    Only those directly in it unless `recursive`. Refuses a folder that is
-    itself a Portolan catalog or layer: its files are CloudBench's outputs.
+    Only those directly in it unless `recursive`, and only those after key
+    `start_after`: a folder of more than the limit is converted a page at a
+    time. Refuses a folder that is itself a Portolan catalog or layer: its
+    files are CloudBench's outputs.
     """
     limit = max_files()
     files = []
+    published = set()
     token = None
     while True:
         page = s3_client.list_objects(
@@ -178,16 +181,13 @@ def _list_files(s3_client, prefix, recursive):
             key = obj["key"]
             if key.endswith("/") or (not recursive and "/" in key[len(prefix) :]):
                 continue
-            files.append((key, obj.get("size") or 0))
+            if PurePosixPath(key).name in ("catalog.json", "collection.json"):
+                published.add(str(PurePosixPath(key).parent))
+            if key > start_after:
+                files.append((key, obj.get("size") or 0))
         if len(files) > limit or not page.get("isTruncated"):
             break
         token = page.get("nextContinuationToken")
-    # The folders a catalog.json or collection.json is in: published layers and groups.
-    published = {
-        str(PurePosixPath(key).parent)
-        for key, _size in files
-        if PurePosixPath(key).name in ("catalog.json", "collection.json")
-    }
     if prefix.strip("/") in published:
         raise ValueError(
             "That folder is a Portolan catalog or one of its layers: its files are "
@@ -239,7 +239,9 @@ def _child_folders(s3_client, parent):
         token = page.get("nextContinuationToken")
 
 
-def _entries(source_client, destination_client, prefix, mode, destination_prefix, recursive):
+def _entries(
+    source_client, destination_client, prefix, mode, destination_prefix, recursive, start_after=""
+):
     """The folder's files, each as {key, name, size, kind, exists, target, skipReason}.
 
     The folder is read from `source_client`'s bucket; the layers go to
@@ -250,7 +252,7 @@ def _entries(source_client, destination_client, prefix, mode, destination_prefix
     into the same folder (roads.zip and roads.geojson) can't both: the second
     is left alone.
     """
-    files, truncated, published = _list_files(source_client, prefix, recursive)
+    files, truncated, published = _list_files(source_client, prefix, recursive, start_after)
     claimed = {}
     entries = []
     for key, size in files:
@@ -317,6 +319,7 @@ def preview(
     recursive=False,
     destination=None,
     source_connection_id=None,
+    start_after="",
 ):
     """What bulk upload would do with a folder: {prefix, files, truncated, limits}.
 
@@ -324,7 +327,8 @@ def preview(
     bucket (default: the same as `connection_id`, where the layers go). Each
     file says its conversion (`kind`), or why it is left alone (`skipReason`),
     the folder its layer would be (`target`) - which depends on `destination`
-    (see destination_mode) - and whether that already exists.
+    (see destination_mode) - and whether that already exists. At most
+    max_files() of them, those after key `start_after`; `truncated` if more follow.
     """
     prefix = _clean_prefix(prefix)
     if not prefix:
@@ -332,7 +336,7 @@ def preview(
     destination_client, source_client = _clients(user, connection_id, source_connection_id)
     mode, destination_prefix = destination_mode(destination, destination_prefix)
     entries, truncated = _entries(
-        source_client, destination_client, prefix, mode, destination_prefix, recursive
+        source_client, destination_client, prefix, mode, destination_prefix, recursive, start_after
     )
     return {
         "prefix": prefix,
@@ -366,6 +370,7 @@ def start_batch(
     vrt_name="",
     server_type_id=None,
     auto_destroy=True,
+    start_after="",
 ):
     """Start converting the chosen `files` (keys) of folder `prefix`, `concurrency` at a time.
 
@@ -379,7 +384,8 @@ def start_batch(
     and only read. `destination` says where in the bucket the layers go:
     "beside" each file (the same path), its "root" (where other uploads'
     layers are) or "folder" `destination_prefix`.
-    The folder is read again, so what runs is what's in the bucket now.
+    The folder is read again - from after `start_after`, as the preview the
+    files were chosen from - so what runs is what's in the bucket now.
     Every layer becomes a QUEUED job; a layer whose folder exists is
     skipped, replaced or - `stop` - fails when its turn comes, per
     `on_exists`. `create_3857` (default on) also produces each GeoTIFF's
@@ -397,7 +403,9 @@ def start_batch(
     each (see CngLiteBatch.raster_dataset); "root" becomes "folder" too,
     into an automatically named one, since the bucket's top level itself
     can't hold a dataset's shared files for more than one batch.
-    `create_vrt` is then ignored, the dataset's own VRT replacing it.
+    `create_vrt` is then ignored, the dataset's own VRT replacing it. A
+    folder that holds a dataset already (an earlier page of the same folder)
+    takes even one GeoTIFF into it: the dataset grows.
     """
     if not CngLiteJob.is_valid():
         raise ValueError("CloudNativeGIS is not configured.")
@@ -420,14 +428,16 @@ def start_batch(
     s3_client, source_client = _clients(user, connection_id, source_connection_id)
     source_id = _source_connection_id(connection_id, source_connection_id)
     mode, destination_prefix = destination_mode(destination, destination_prefix)
-    if mode == "root" and (
-        sum(classify(key)[0] == cog.KIND for key in dict.fromkeys(files)) >= bulk_vrt.MIN_RASTERS
-    ):
-        mode = "folder"
+    chosen_rasters = sum(classify(key)[0] == cog.KIND for key in dict.fromkeys(files))
+    if mode == "root" and chosen_rasters:
         source_name = PurePosixPath(prefix.rstrip("/")).name or "rasters"
-        destination_prefix = f"{portolan.sanitize_layer_id(source_name)}-dataset/"
+        dataset_prefix = f"{portolan.sanitize_layer_id(source_name)}-dataset/"
+        if chosen_rasters >= bulk_vrt.MIN_RASTERS or bulk_vrt.existing_dataset(
+            s3_client, dataset_prefix.rstrip("/")
+        ):
+            mode, destination_prefix = "folder", dataset_prefix
     entries, _truncated = _entries(
-        source_client, s3_client, prefix, mode, destination_prefix, recursive
+        source_client, s3_client, prefix, mode, destination_prefix, recursive, start_after
     )
     by_key = {entry["key"]: entry for entry in entries}
     chosen = []
@@ -441,7 +451,12 @@ def start_batch(
     if not chosen:
         raise ValueError("Select at least one layer.")
     raster_count = sum(entry["kind"] == cog.KIND for entry in chosen)
-    forms_dataset = mode == "folder" and raster_count >= bulk_vrt.MIN_RASTERS
+    forms_dataset = mode == "folder" and (
+        raster_count >= bulk_vrt.MIN_RASTERS
+        or bool(
+            raster_count and bulk_vrt.existing_dataset(s3_client, destination_prefix.rstrip("/"))
+        )
+    )
     if forms_dataset:
         create_vrt = False
     elif create_vrt:
@@ -677,6 +692,44 @@ def _publish_raster_dataset(batch):
         logger.exception("Bulk upload %s: couldn't build its raster dataset", batch.id)
         state = {"state": bulk_vrt.FAILED, "message": f"Couldn't build the dataset: {exc}"}
     CngLiteBatch.objects.filter(pk=batch.pk).update(raster_dataset=state, updated_at=timezone.now())
+
+
+def rebuild_vrt(batch, force=False):
+    """Build a batch's raster dataset or VRT again, in the background.
+
+    For one whose build failed or went without its low-resolution overview:
+    the same build the batch ran once its layers were done, from what the
+    bucket holds now. Raises ValueError if it has neither, its layers are
+    still converting, or it is being built - unless `force`, for a build
+    that died with its server.
+    """
+    field = "raster_dataset" if batch.raster_dataset else "vrt" if batch.create_vrt else None
+    if field is None:
+        raise ValueError("It has no raster dataset or VRT.")
+    if batch.jobs.filter(status__in=ACTIVE_CNG_LITE_JOB_STATUSES).exists():
+        raise ValueError("Its layers are still converting: it is built once they are done.")
+    if getattr(batch, field).get("state") == bulk_vrt.BUILDING and not force:
+        raise ValueError("It is being built now.")
+    CngLiteBatch.objects.filter(pk=batch.pk).update(
+        **{field: {"state": bulk_vrt.PENDING}}, updated_at=timezone.now()
+    )
+    threading.Thread(target=_rebuild, args=(batch.pk,), daemon=True).start()
+
+
+def _rebuild(batch_id):
+    close_old_connections()
+    try:
+        batch = CngLiteBatch.objects.get(pk=batch_id)
+        if batch.raster_dataset:
+            _publish_raster_dataset(batch)
+        else:
+            _publish_vrt(batch)
+        if batch.status == CngLiteBatch.Status.RUNNING:
+            step_batch(batch.pk)
+    except Exception:
+        logger.exception("Bulk upload %s: couldn't rebuild", batch_id)
+    finally:
+        close_old_connections()
 
 
 def _cancel_queued(jobs, message):
