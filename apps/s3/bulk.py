@@ -694,6 +694,44 @@ def _publish_raster_dataset(batch):
     CngLiteBatch.objects.filter(pk=batch.pk).update(raster_dataset=state, updated_at=timezone.now())
 
 
+def rebuild_vrt(batch, force=False):
+    """Build a batch's raster dataset or VRT again, in the background.
+
+    For one whose build failed or went without its low-resolution overview:
+    the same build the batch ran once its layers were done, from what the
+    bucket holds now. Raises ValueError if it has neither, its layers are
+    still converting, or it is being built - unless `force`, for a build
+    that died with its server.
+    """
+    field = "raster_dataset" if batch.raster_dataset else "vrt" if batch.create_vrt else None
+    if field is None:
+        raise ValueError("It has no raster dataset or VRT.")
+    if batch.jobs.filter(status__in=ACTIVE_CNG_LITE_JOB_STATUSES).exists():
+        raise ValueError("Its layers are still converting: it is built once they are done.")
+    if getattr(batch, field).get("state") == bulk_vrt.BUILDING and not force:
+        raise ValueError("It is being built now.")
+    CngLiteBatch.objects.filter(pk=batch.pk).update(
+        **{field: {"state": bulk_vrt.PENDING}}, updated_at=timezone.now()
+    )
+    threading.Thread(target=_rebuild, args=(batch.pk,), daemon=True).start()
+
+
+def _rebuild(batch_id):
+    close_old_connections()
+    try:
+        batch = CngLiteBatch.objects.get(pk=batch_id)
+        if batch.raster_dataset:
+            _publish_raster_dataset(batch)
+        else:
+            _publish_vrt(batch)
+        if batch.status == CngLiteBatch.Status.RUNNING:
+            step_batch(batch.pk)
+    except Exception:
+        logger.exception("Bulk upload %s: couldn't rebuild", batch_id)
+    finally:
+        close_old_connections()
+
+
 def _cancel_queued(jobs, message):
     for job in jobs:
         CngLiteJob.objects.filter(pk=job.pk, status=CngLiteJobStatus.QUEUED).update(
