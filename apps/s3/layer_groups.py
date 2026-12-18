@@ -11,6 +11,7 @@ Groups keep the shape the /api/s3/collections endpoints have always had
 of name/key/format).
 """
 
+import json
 import logging
 import posixpath
 import re
@@ -20,6 +21,7 @@ from apps.stac import portolan_layers
 
 from . import portolan
 from .client import get_s3_client
+from .cog import assets_for
 from .models import S3Connection
 
 logger = logging.getLogger(__name__)
@@ -192,11 +194,79 @@ def _layer_entry(layer: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _catalog_entries(conn, layers: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Top-level layers and GeoPackage groups, in the catalog's order."""
+def _item_links(collection: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        link
+        for link in collection.get("links", [])
+        if link.get("rel") == "item" and link.get("href")
+    ]
+
+
+def _dataset_entry(conn, client, layer: dict[str, Any]) -> dict[str, Any] | None:
+    """A bulk upload's raster dataset as a group: its tiles (STAC items) are the layers.
+
+    A tile's files are named after its item (see cng_lite.publish_dataset_tile);
+    the first item says whether they have an EPSG:3857 copy to render.
+    """
+    collection = layer["collection"]
+    folder = layer["folder"]
+    links = _item_links(collection)
+    first_key = posixpath.normpath(posixpath.join(folder, links[0]["href"]))
+    try:
+        first = json.loads(client.get_object(first_key))
+    except Exception:
+        logger.warning("Couldn't read %s", first_key, exc_info=True)
+        return None
+    role = "visual" if "visual" in first.get("assets", {}) else "data"
+    updated = collection.get("updated")
+    tiles = []
+    for link in links:
+        item_key = posixpath.normpath(posixpath.join(folder, link["href"]))
+        tile_folder = posixpath.dirname(item_key)
+        tile_id = posixpath.basename(item_key).removesuffix(".json")
+        files = {asset["role"]: asset["filename"] for asset in assets_for(tile_id)}
+        tiles.append(
+            {
+                "kind": "layer",
+                "name": link.get("title") or tile_id,
+                "key": f"{tile_folder}/{files[role]}",
+                "format": "cog",
+                "folder": tile_folder,
+                "thumbnailKey": f"{tile_folder}/{files['thumbnail']}",
+                "size": None,
+                "updated": updated,
+            }
+        )
+    thumbnail = collection.get("assets", {}).get("thumbnail")
+    return {
+        "kind": "group",
+        "dataset": True,
+        "id": group_id(str(conn.id), folder),
+        "name": collection.get("title") or posixpath.basename(folder),
+        "folder": folder,
+        "sourceName": "",
+        "sourceKey": None,
+        "itemCount": len(tiles),
+        "thumbnailKey": (
+            posixpath.normpath(posixpath.join(folder, thumbnail["href"]))
+            if thumbnail and thumbnail.get("href")
+            else None
+        ),
+        "updated": updated or "",
+        "layers": tiles,
+    }
+
+
+def _catalog_entries(conn, client, layers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Top-level layers, GeoPackage groups and raster datasets, in the catalog's order."""
     entries: list[dict[str, Any]] = []
     groups: dict[str, dict[str, Any]] = {}
     for layer in layers:
+        if _item_links(layer["collection"]):
+            dataset = _dataset_entry(conn, client, layer)
+            if dataset:
+                entries.append(dataset)
+            continue
         entry = _layer_entry(layer)
         if entry is None:
             continue
@@ -287,8 +357,8 @@ def _scanned_entries(client) -> list[dict[str, Any]]:
 def catalogue(user) -> list[dict[str, Any]]:
     """Every S3 connection's layers for the catalogue page.
 
-    Per connection, its catalog's top-level layers and GeoPackage groups
-    (each with its layers), in catalog order - the same hierarchy the STAC
+    Per connection, its catalog's top-level layers, GeoPackage groups
+    (each with its layers) and raster datasets (each with its tiles), in catalog order - the same hierarchy the STAC
     API serves - or, for a bucket without a catalog, its map-ready files.
     Connections with nothing to show are left out.
     """
@@ -299,7 +369,9 @@ def catalogue(user) -> list[dict[str, Any]]:
             layers = portolan_layers.list_layers(client, str(conn.id))
             from_catalog = layers is not None
             entries = (
-                _catalog_entries(conn, layers) if layers is not None else _scanned_entries(client)
+                _catalog_entries(conn, client, layers)
+                if layers is not None
+                else _scanned_entries(client)
             )
         except Exception:
             logger.warning("Couldn't read the catalogue of connection %s", conn.id, exc_info=True)

@@ -54,6 +54,19 @@ def _destination(data):
     }
 
 
+def _max_z_error(data):
+    """`maxZError` as a number, None if left out or blank; ValueError otherwise."""
+    value = data.get("maxZError")
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError("maxZError must be a number.")
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ValueError("maxZError must be a number.") from None
+
+
 def _source_connection(request, data):
     """The connection a request reads its folder from: (id or None, error response or None).
 
@@ -133,9 +146,11 @@ class S3BulkStartView(APIView):
         {prefix, files: [keys from the preview], concurrency, license,
         licenseUrl, destination: "beside" | "root" | "folder", destinationPrefix,
         onExists: "skip" | "replace" | "stop", recursive, sourceConnectionId,
-        create3857, createVrt, vrtName, serverTypeId, autoDestroy}. `create3857`
-        (default true) also produces each GeoTIFF's EPSG:3857 reprojection,
-        needed to view it in Map Explorer. `createVrt` also publishes
+        create3857, maxZError, createVrt, vrtName, serverTypeId, autoDestroy}.
+        `create3857` (default true) also produces each GeoTIFF's EPSG:3857
+        reprojection, needed to view it in Map Explorer. `maxZError` stores
+        floating-point GeoTIFFs with LERC within that tolerance (left out:
+        lossless). `createVrt` also publishes
         a VRT collection `vrtName` of the converted GeoTIFFs (see apps.s3.bulk_vrt).
         On demand, `concurrency` is the number of servers started, as `serverTypeId`
         (required), deleted when done unless `autoDestroy` is "false".
@@ -169,6 +184,7 @@ class S3BulkStartView(APIView):
                 recursive=bool(data.get("recursive")),
                 source_connection_id=source_id,
                 create_3857=bool(data.get("create3857", True)),
+                max_z_error=_max_z_error(data),
                 create_vrt=bool(data.get("createVrt")),
                 vrt_name=str(data.get("vrtName") or ""),
                 server_type_id=_requested_server_type_id(data),

@@ -76,6 +76,8 @@ class CngLiteBatch(models.Model):
     hetzner_server_id = models.PositiveIntegerField(null=True, blank=True)
     auto_destroy = models.BooleanField(default=True)
     create_3857 = models.BooleanField(default=True)
+    # Floating-point GeoTIFFs stored with LERC, each value within this; null = lossless.
+    max_z_error = models.FloatField(null=True, blank=True)
     create_vrt = models.BooleanField(default=False)
     vrt_name = models.CharField(max_length=255, blank=True, default="")
     vrt = models.JSONField(default=dict, blank=True)
@@ -173,6 +175,7 @@ class CngLiteBatch(models.Model):
             "status": self.status,
             "concurrency": self.concurrency,
             "onExists": self.on_exists,
+            "maxZError": self.max_z_error,
             "vrt": self.vrt if self.create_vrt else None,
             "rasterDataset": self.raster_dataset or None,
             "servers": self.servers_summary(),

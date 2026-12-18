@@ -169,6 +169,7 @@ describe('BulkUploadDialog', () => {
       concurrency: 2,
       sourceConnectionId: 'c1',
       create3857: true,
+      maxZError: null,
       createVrt: false,
       vrtName: '',
     })
@@ -279,6 +280,51 @@ describe('BulkUploadDialog', () => {
 
     await screen.findByText('3 of 3 · Progress')
     expect(api.startBulk).toHaveBeenCalledWith('c1', expect.objectContaining({ create3857: false }))
+  })
+
+  it('renders only the rows in view of a large folder, and still starts them all', async () => {
+    const files = Array.from({ length: 1000 }, (_, i) => file(`tile-${i}.tif`, 'cog'))
+    api.previewBulk.mockResolvedValue(preview({ files }))
+    renderDialog({ connectionId: 'c1', prefix: 'incoming' })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(/1000 layers found/)
+
+    expect(screen.getByLabelText('Convert tile-0.tif')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Convert tile-999.tif')).not.toBeInTheDocument()
+    expect(screen.getAllByLabelText(/^Convert tile-/).length).toBeLessThan(50)
+
+    act(() => screen.getByLabelText('Convert tile-0.tif').click())
+    await waitFor(() => expect(screen.getByTestId('bulk-summary')).toHaveTextContent('999 layers'))
+    fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))
+
+    await screen.findByText('3 of 3 · Progress')
+    const [, options] = api.startBulk.mock.calls[0]
+    expect(options.files).toHaveLength(999)
+    expect(options.files).not.toContain('incoming/tile-0.tif')
+  })
+
+  it('keeps GeoTIFFs lossless by default', async () => {
+    renderDialog({ connectionId: 'c1', prefix: 'incoming' })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(/3 layers found/)
+
+    expect(screen.getByLabelText('Precision')).toHaveValue('')
+    expect(screen.getByText('Every value is kept exactly.')).toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-lerc-note')).not.toBeInTheDocument()
+  })
+
+  it('sends the precision picked for floating-point GeoTIFFs', async () => {
+    renderDialog({ connectionId: 'c1', prefix: 'incoming' })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(/3 layers found/)
+
+    fireEvent.change(screen.getByLabelText('Precision'), { target: { value: '0.01' } })
+    expect(screen.getByText(/each value within ±0.01/)).toBeInTheDocument()
+    expect(screen.getByTestId('bulk-lerc-note')).toHaveTextContent('QGIS 4.2 or newer')
+    fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))
+
+    await screen.findByText('3 of 3 · Progress')
+    expect(api.startBulk).toHaveBeenCalledWith('c1', expect.objectContaining({ maxZError: 0.01 }))
   })
 
   it('shows how the VRT is getting on, in the progress', async () => {

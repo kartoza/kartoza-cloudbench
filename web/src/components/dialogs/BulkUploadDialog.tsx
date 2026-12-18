@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Alert,
   AlertIcon,
@@ -85,6 +85,13 @@ const LICENSE_CHOICES = [
   { id: 'ODbL-1.0', label: 'ODbL 1.0' },
 ]
 
+const PRECISION_CHOICES = [
+  { value: '', label: 'Exact (lossless)' },
+  { value: '0.001', label: 'Within ±0.001' },
+  { value: '0.01', label: 'Within ±0.01' },
+  { value: '0.1', label: 'Within ±0.1' },
+]
+
 // A folder as a key prefix: no leading slash, one trailing slash, "" for the bucket.
 function folderPrefix(path: string): string {
   const trimmed = path.replace(/^\/+|\/+$/g, '')
@@ -114,6 +121,45 @@ function JobStatusIcon({ job }: { job: BulkJob }) {
     default:
       return <Icon as={FiCircle} color="gray.300" />
   }
+}
+
+const OVERSCAN = 8
+const FILE_ROW_HEIGHT = 38
+const JOB_ROW_HEIGHT = 56
+const SKIPPED_SHOWN = 50
+
+// Renders only the rows in view: a folder can hold 1,000 layers.
+function WindowedList<T>({
+  items,
+  rowHeight,
+  height,
+  renderRow,
+  children,
+}: {
+  items: T[]
+  rowHeight: number
+  height: number
+  renderRow: (item: T) => ReactNode
+  children?: ReactNode
+}) {
+  const [scrollTop, setScrollTop] = useState(0)
+  const start = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN)
+  const end = Math.min(items.length, Math.ceil((scrollTop + height) / rowHeight) + OVERSCAN)
+  return (
+    <Box
+      border="1px solid"
+      borderColor="gray.200"
+      borderRadius="lg"
+      maxH={`${height}px`}
+      overflowY="auto"
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+    >
+      {start > 0 && <Box h={`${start * rowHeight}px`} />}
+      {items.slice(start, end).map(renderRow)}
+      {end < items.length && <Box h={`${(items.length - end) * rowHeight}px`} />}
+      {children}
+    </Box>
+  )
 }
 
 // The name of the connection `id`, to say where layers come from and go to.
@@ -285,6 +331,7 @@ function ReviewStep({
   const [onExists, setOnExists] = useState<OnExists>('skip')
   // Each GeoTIFF's EPSG:3857 copy, needed to view it in Map Explorer.
   const [create3857, setCreate3857] = useState(true)
+  const [maxZError, setMaxZError] = useState('')
   // A VRT of the GeoTIFFs, named after the folder they are in.
   const [createVrt, setCreateVrt] = useState(true)
   const [vrtName, setVrtName] = useState(`${prefix.split('/').filter(Boolean).pop() ?? 'rasters'}-vrt`)
@@ -292,7 +339,8 @@ function ReviewStep({
 
   const convertible = useMemo(() => (preview?.files ?? []).filter((file) => file.kind), [preview])
   const skipped = useMemo(() => (preview?.files ?? []).filter((file) => !file.kind), [preview])
-  const chosen = selected ?? new Set(convertible.map((file) => file.key))
+  const allKeys = useMemo(() => new Set(convertible.map((file) => file.key)), [convertible])
+  const chosen = selected ?? allKeys
   const limits = preview?.limits
   const slots = Math.min(concurrency, Math.max(chosen.size, 1))
   // On demand, the servers are started as the type picked here (the cheapest in stock by
@@ -313,12 +361,16 @@ function ReviewStep({
   const acrossBuckets = sourceId !== connectionId
   const sourceName = connectionName(connections, sourceId)
 
-  const toggle = (key: string) => {
-    const next = new Set(chosen)
-    if (next.has(key)) next.delete(key)
-    else next.add(key)
-    setSelected(next)
-  }
+  const toggle = useCallback(
+    (key: string) =>
+      setSelected((current) => {
+        const next = new Set(current ?? allKeys)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      }),
+    [allKeys],
+  )
 
   const rasters = convertible.filter((file) => file.kind === 'cog')
   const chosenRasters = rasters.filter((file) => chosen.has(file.key)).length
@@ -341,6 +393,7 @@ function ReviewStep({
       concurrency: slots,
       sourceConnectionId: sourceId,
       create3857,
+      maxZError: chosenRasters > 0 && maxZError ? Number(maxZError) : null,
       createVrt: makesVrt,
       vrtName: makesVrt ? vrtName.trim() : '',
       serverTypeId: limits?.onDemand ? pickedServerId : undefined,
@@ -388,7 +441,7 @@ function ReviewStep({
                 size="sm"
                 isChecked={chosen.size === convertible.length && convertible.length > 0}
                 isIndeterminate={chosen.size > 0 && chosen.size < convertible.length}
-                onChange={(e) => setSelected(e.target.checked ? new Set(convertible.map((f) => f.key)) : new Set())}
+                onChange={(e) => setSelected(e.target.checked ? allKeys : new Set())}
               >
                 Select all
               </Checkbox>
@@ -399,16 +452,18 @@ function ReviewStep({
                 listed here. Convert the rest in another batch.
               </Text>
             )}
-            <Box border="1px solid" borderColor="gray.200" borderRadius="lg" maxH="230px" overflowY="auto">
-              {convertible.map((file) => (
+            <WindowedList
+              items={convertible}
+              rowHeight={FILE_ROW_HEIGHT}
+              height={230}
+              renderRow={(file) => (
                 <HStack
                   key={file.key}
+                  h={`${FILE_ROW_HEIGHT}px`}
                   px={3}
-                  py={2}
                   spacing={3}
                   borderBottom="1px solid"
                   borderColor="gray.100"
-                  _last={{ borderBottom: 'none' }}
                 >
                   <Checkbox
                     isChecked={chosen.has(file.key)}
@@ -430,19 +485,20 @@ function ReviewStep({
                     {formatSize(file.size)}
                   </Text>
                 </HStack>
-              ))}
+              )}
+            >
               {convertible.length === 0 && (
                 <Text fontSize="sm" color="gray.500" p={4}>
                   Nothing in this folder can be converted.
                 </Text>
               )}
-            </Box>
+            </WindowedList>
             {skipped.length > 0 && (
               <Box mt={2}>
                 <Text fontSize="xs" color="gray.500" mb={1}>
                   Left alone ({skipped.length})
                 </Text>
-                {skipped.map((file) => (
+                {skipped.slice(0, SKIPPED_SHOWN).map((file) => (
                   <HStack key={file.key} spacing={2} fontSize="xs" color="gray.500">
                     <Text noOfLines={1} maxW="220px">
                       {file.name}
@@ -450,6 +506,11 @@ function ReviewStep({
                     <Text>- {file.skipReason}</Text>
                   </HStack>
                 ))}
+                {skipped.length > SKIPPED_SHOWN && (
+                  <Text fontSize="xs" color="gray.500">
+                    and {skipped.length - SKIPPED_SHOWN} more
+                  </Text>
+                )}
               </Box>
             )}
           </Box>
@@ -663,6 +724,38 @@ function ReviewStep({
                 </FormControl>
               )}
 
+              {chosenRasters >= 1 && (
+                <FormControl>
+                  <FormLabel htmlFor="bulk-max-z-error" fontSize="sm">
+                    Precision
+                  </FormLabel>
+                  <Select
+                    id="bulk-max-z-error"
+                    size="sm"
+                    value={maxZError}
+                    onChange={(e) => setMaxZError(e.target.value)}
+                    borderRadius="lg"
+                  >
+                    {PRECISION_CHOICES.map((choice) => (
+                      <option key={choice.value} value={choice.value}>
+                        {choice.label}
+                      </option>
+                    ))}
+                  </Select>
+                  <Text fontSize="xs" color="gray.500" mt={1}>
+                    {maxZError
+                      ? `Floating-point GeoTIFFs are stored with LERC: much smaller, each value within ±${maxZError} (in the raster's own units) of the original, no longer exact. Integer GeoTIFFs stay exact.`
+                      : 'Every value is kept exactly.'}
+                  </Text>
+                  {maxZError && (
+                    <Text fontSize="xs" color="orange.600" mt={1} data-testid="bulk-lerc-note">
+                      LERC-compressed files open in Map Explorer, QGIS 4.2 or newer, and other tools built on a recent
+                      GDAL with LERC support. Older QGIS versions can't open them.
+                    </Text>
+                  )}
+                </FormControl>
+              )}
+
               {rasters.length >= 2 && (
                 <FormControl>
                   <FormLabel fontSize="sm">VRT</FormLabel>
@@ -840,40 +933,44 @@ function ProgressStep({ batchId, onClose }: { batchId: string; onClose: () => vo
               {` · ${batch.concurrency} processing server${batch.concurrency === 1 ? '' : 's'}`}
             </Text>
           </Box>
-          <Box border="1px solid" borderColor="gray.200" borderRadius="lg" maxH="340px" overflowY="auto">
-            {batch.jobs.map((job) => (
+          <WindowedList
+            items={batch.jobs}
+            rowHeight={JOB_ROW_HEIGHT}
+            height={340}
+            renderRow={(job) => (
               <Box
                 key={job.key}
+                h={`${JOB_ROW_HEIGHT}px`}
                 px={3}
                 py={2}
                 borderBottom="1px solid"
                 borderColor="gray.100"
-                _last={{ borderBottom: 'none' }}
               >
                 <HStack spacing={3}>
                   <JobStatusIcon job={job} />
                   <Text fontSize="sm" flex={1} noOfLines={1}>
                     {job.name}
                   </Text>
+                  {job.status === 'running' && (
+                    <Progress value={job.progress} size="xs" colorScheme="blue" borderRadius="sm" w="80px" />
+                  )}
                   <Badge colorScheme={KIND_COLORS[job.kind]} variant="subtle" fontSize="10px">
                     {KIND_LABELS[job.kind]}
                   </Badge>
                 </HStack>
-                {job.status === 'running' && (
-                  <Progress value={job.progress} size="xs" colorScheme="blue" borderRadius="sm" mt={1.5} />
-                )}
                 <Text
                   fontSize="xs"
                   color={job.status === 'failed' ? 'red.600' : 'gray.500'}
                   mt={0.5}
-                  noOfLines={2}
+                  noOfLines={1}
                   pl={7}
+                  title={(job.status === 'failed' ? job.error : job.message) ?? undefined}
                 >
                   {job.status === 'failed' ? job.error : job.message}
                 </Text>
               </Box>
-            ))}
-          </Box>
+            )}
+          />
           <HStack justify="space-between">
             <Text fontSize="xs" color="gray.500">
               {active ? 'You can close this: the batch keeps running, and shows in the Jobs panel.' : ' '}

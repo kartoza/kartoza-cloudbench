@@ -1549,6 +1549,24 @@ def test_a_batch_can_turn_off_3857(owner, connection, s3, manual):
     assert batch.create_3857 is False
 
 
+@pytest.mark.django_db
+def test_a_batch_keeps_its_max_z_error(owner, connection, s3, manual):
+    seed(s3, ["a.tif"])
+
+    batch = start(owner, connection, ["a.tif"], max_z_error=0.001)
+
+    assert batch.max_z_error == 0.001
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("value", [0, -0.5, 1001, float("nan")])
+def test_a_batch_rejects_a_bad_max_z_error(owner, connection, s3, manual, value):
+    seed(s3, ["a.tif"])
+
+    with pytest.raises(ValueError, match="tolerance"):
+        start(owner, connection, ["a.tif"], max_z_error=value)
+
+
 # -- on-demand servers -------------------------------------------------------------------
 
 

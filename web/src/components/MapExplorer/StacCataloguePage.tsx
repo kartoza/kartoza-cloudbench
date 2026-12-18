@@ -62,6 +62,8 @@ interface CatalogueItem {
   thumbnails?: ThumbnailTarget[]
   // Every layer "Open on map" (or "Open all on map") replaces the map with.
   mapTargets?: MapTarget[]
+  // Why "Open on map" is disabled, when it is.
+  noMapReason?: string
   styleTarget?: StyleTarget
   onBrowse?: () => void
   downloadHref?: string
@@ -83,6 +85,24 @@ interface BrowsedGroup {
 interface StacCataloguePageProps {
   onOpenOnMap: (targets: MapTarget[]) => void
 }
+
+const MAX_OPEN_ALL = 50
+const BROWSE_PAGE = 60
+
+function groupNoun(group: CatalogueGroupEntry, count: number): string {
+  const noun = group.dataset ? 'tile' : 'layer'
+  return `${count} ${noun}${count === 1 ? '' : 's'}`
+}
+
+function tooManyTiles(group: CatalogueGroupEntry): boolean {
+  return !!group.dataset && group.layers.length > MAX_OPEN_ALL
+}
+
+function groupTargets(connection: CatalogueConnection, group: CatalogueGroupEntry): MapTarget[] {
+  return tooManyTiles(group) ? [] : group.layers.map((layer) => layerTarget(connection, layer))
+}
+
+const TOO_MANY_TILES = `More than ${MAX_OPEN_ALL} tiles: browse them and open them one by one`
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -147,19 +167,18 @@ function groupItem(
   return {
     id: `s3-${connection.connectionId}-group-${group.id}`,
     title: group.name,
-    badge: 'GeoPackage',
-    description: describe([
-      `${group.itemCount} layer${group.itemCount === 1 ? '' : 's'}`,
-      group.sourceName,
-      updatedLabel(group.updated),
-    ]),
+    badge: group.dataset ? 'Raster dataset' : 'GeoPackage',
+    description: describe([groupNoun(group, group.itemCount), group.sourceName, updatedLabel(group.updated)]),
     hasThumbnail: true,
     thumbnail: group.thumbnailKey ? { connectionId: connection.connectionId, key: group.thumbnailKey } : undefined,
-    thumbnails: group.layers
-      .filter((layer) => layer.thumbnailKey)
-      .slice(0, 4)
-      .map((layer) => ({ connectionId: connection.connectionId, key: layer.thumbnailKey! })),
-    mapTargets: group.layers.map((layer) => layerTarget(connection, layer)),
+    thumbnails: group.dataset
+      ? undefined
+      : group.layers
+          .filter((layer) => layer.thumbnailKey)
+          .slice(0, 4)
+          .map((layer) => ({ connectionId: connection.connectionId, key: layer.thumbnailKey! })),
+    mapTargets: groupTargets(connection, group),
+    noMapReason: tooManyTiles(group) ? TOO_MANY_TILES : undefined,
     onBrowse: () => onBrowse({ connection, group }),
     // The original upload, kept as the layers' source asset.
     downloadOnClick: group.sourceKey ? downloadFrom(connection.connectionId, group.sourceKey) : undefined,
@@ -297,6 +316,8 @@ function CatalogueThumbnailGrid({ targets, alt }: { targets: ThumbnailTarget[]; 
   )
 }
 
+const BADGE_COLORS: Record<string, string> = { GeoPackage: 'purple', 'Raster dataset': 'teal' }
+
 function CatalogueCard({ item, onOpenOnMap }: { item: CatalogueItem; onOpenOnMap: (targets: MapTarget[]) => void }) {
   const mapTargets = item.mapTargets ?? []
   const openLabel = item.onBrowse ? 'Open all on map' : 'Open on map'
@@ -318,7 +339,7 @@ function CatalogueCard({ item, onOpenOnMap }: { item: CatalogueItem; onOpenOnMap
           <Text fontWeight="semibold" noOfLines={2}>{item.title}</Text>
         )}
         {item.badge && (
-          <Badge colorScheme={item.badge === 'GeoPackage' ? 'purple' : 'gray'} flexShrink={0}>
+          <Badge colorScheme={BADGE_COLORS[item.badge] ?? 'gray'} flexShrink={0}>
             {item.badge}
           </Badge>
         )}
@@ -333,7 +354,7 @@ function CatalogueCard({ item, onOpenOnMap }: { item: CatalogueItem; onOpenOnMap
               {openLabel}
             </Button>
           ) : (
-            <Tooltip label="Not yet viewable on the map">
+            <Tooltip label={item.noMapReason ?? 'Not yet viewable on the map'}>
               <Button size="sm" variant="outline" colorScheme="accent" isDisabled>
                 {openLabel}
               </Button>
@@ -392,6 +413,11 @@ export default function StacCataloguePage({ onOpenOnMap }: StacCataloguePageProp
   const [geoServerSections, setGeoServerSections] = useState<CatalogueSection[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [browsed, setBrowsed] = useState<BrowsedGroup | null>(null)
+  const [shown, setShown] = useState(BROWSE_PAGE)
+  const browse = (group: BrowsedGroup | null) => {
+    setShown(BROWSE_PAGE)
+    setBrowsed(group)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -412,7 +438,8 @@ export default function StacCataloguePage({ onOpenOnMap }: StacCataloguePageProp
     }
   }, [])
 
-  const sections = [...buildS3Sections(catalogue, setBrowsed), ...geoServerSections]
+  const sections = [...buildS3Sections(catalogue, browse), ...geoServerSections]
+  const browsedTargets = browsed ? groupTargets(browsed.connection, browsed.group) : []
 
   return (
     <Box h="100%" overflowY="auto" p={6}>
@@ -421,10 +448,10 @@ export default function StacCataloguePage({ onOpenOnMap }: StacCataloguePageProp
           <>
             <Breadcrumb fontSize="sm" color="gray.600">
               <BreadcrumbItem>
-                <BreadcrumbLink onClick={() => setBrowsed(null)}>Catalogue</BreadcrumbLink>
+                <BreadcrumbLink onClick={() => browse(null)}>Catalogue</BreadcrumbLink>
               </BreadcrumbItem>
               <BreadcrumbItem>
-                <BreadcrumbLink onClick={() => setBrowsed(null)}>{connectionTitle(browsed.connection)}</BreadcrumbLink>
+                <BreadcrumbLink onClick={() => browse(null)}>{connectionTitle(browsed.connection)}</BreadcrumbLink>
               </BreadcrumbItem>
               <BreadcrumbItem isCurrentPage>
                 <Text as="span">{browsed.group.name}</Text>
@@ -434,27 +461,37 @@ export default function StacCataloguePage({ onOpenOnMap }: StacCataloguePageProp
               <Box>
                 <HStack>
                   <Text fontSize="2xl" fontWeight="bold">{browsed.group.name}</Text>
-                  <Badge colorScheme="purple">GeoPackage</Badge>
+                  <Badge colorScheme={browsed.group.dataset ? 'teal' : 'purple'}>
+                    {browsed.group.dataset ? 'Raster dataset' : 'GeoPackage'}
+                  </Badge>
                 </HStack>
                 <Text color="gray.600" mt={1}>
                   {describe([
-                    `${browsed.group.itemCount} layer${browsed.group.itemCount === 1 ? '' : 's'}`,
-                    `from ${browsed.group.sourceName}`,
+                    groupNoun(browsed.group, browsed.group.itemCount),
+                    browsed.group.sourceName && `from ${browsed.group.sourceName}`,
                   ])}
                 </Text>
               </Box>
-              <Button
-                size="sm"
-                colorScheme="accent"
-                onClick={() => onOpenOnMap(browsed.group.layers.map((layer) => layerTarget(browsed.connection, layer)))}
-              >
-                Open all on map
-              </Button>
+              <Tooltip label={TOO_MANY_TILES} isDisabled={browsedTargets.length > 0}>
+                <Button
+                  size="sm"
+                  colorScheme="accent"
+                  isDisabled={browsedTargets.length === 0}
+                  onClick={() => onOpenOnMap(browsedTargets)}
+                >
+                  Open all on map
+                </Button>
+              </Tooltip>
             </HStack>
             <CatalogueGrid
-              items={browsed.group.layers.map((layer) => layerItem(browsed.connection, layer))}
+              items={browsed.group.layers.slice(0, shown).map((layer) => layerItem(browsed.connection, layer))}
               onOpenOnMap={onOpenOnMap}
             />
+            {browsed.group.layers.length > shown && (
+              <Button variant="outline" alignSelf="center" onClick={() => setShown(shown + BROWSE_PAGE)}>
+                Show more ({browsed.group.layers.length - shown} left)
+              </Button>
+            )}
           </>
         ) : (
           <>

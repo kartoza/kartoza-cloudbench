@@ -124,6 +124,7 @@ def _clean_prefix(prefix):
 # Where a batch's layers go: "beside" each file (a folder per layer next to it),
 # the bucket's top level ("root", where other uploads' layers are), or "folder".
 DESTINATIONS = ("beside", "root", "folder")
+MAX_Z_ERROR_LIMIT = 1000
 
 
 def destination_mode(destination, destination_prefix):
@@ -360,6 +361,7 @@ def start_batch(
     destination=None,
     source_connection_id=None,
     create_3857=True,
+    max_z_error=None,
     create_vrt=False,
     vrt_name="",
     server_type_id=None,
@@ -382,7 +384,9 @@ def start_batch(
     skipped, replaced or - `stop` - fails when its turn comes, per
     `on_exists`. `create_3857` (default on) also produces each GeoTIFF's
     EPSG:3857 reprojection, needed to view it in Map Explorer; off saves
-    conversion time for tifs that don't need that there. `create_vrt` also
+    conversion time for tifs that don't need that there. `max_z_error`
+    stores floating-point GeoTIFFs with LERC, each value within it of the
+    original (smaller, no longer exact); None keeps them lossless. `create_vrt` also
     publishes, once they are done, a VRT collection `vrt_name` of the
     GeoTIFFs that were converted (see apps.s3.bulk_vrt).
     Raises ValueError for what can't be started: CloudNativeGIS
@@ -403,6 +407,8 @@ def start_batch(
     maximum = max_processing_servers()
     if not isinstance(concurrency, int) or not 1 <= concurrency <= maximum:
         raise ValueError(f"Processing servers must be between 1 and {maximum}.")
+    if max_z_error is not None and not 0 < max_z_error <= MAX_Z_ERROR_LIMIT:
+        raise ValueError(f"The tolerance must be above 0 and at most {MAX_Z_ERROR_LIMIT}.")
     if on_exists not in CngLiteBatch.OnExists.values:
         raise ValueError(f"If a layer exists: skip, replace or stop, not {on_exists!r}.")
     prefix = _clean_prefix(prefix)
@@ -458,6 +464,7 @@ def start_batch(
         hetzner_server_id=server_type_id if on_demand else None,
         auto_destroy=bool(auto_destroy),
         create_3857=bool(create_3857),
+        max_z_error=max_z_error,
         create_vrt=bool(create_vrt),
         vrt_name=vrt_name.strip() if create_vrt else "",
         vrt={"state": bulk_vrt.PENDING} if create_vrt else {},
