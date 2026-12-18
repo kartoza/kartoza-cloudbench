@@ -31,7 +31,7 @@ from django.conf import settings
 from django.db import close_old_connections
 from django.utils import timezone
 
-from . import bulk_servers, bulk_vrt, cog, copc, pmtiles, portolan
+from . import bulk_servers, bulk_vrt, cng_callback, cog, copc, pmtiles, portolan
 from .client import get_s3_client
 from .cng_lite import (
     TargetExists,
@@ -549,6 +549,9 @@ def step_batch(batch_id):
     # A job's own thread can die without reporting anything
     for job in running:
         if job.status != CngLiteJobStatus.CANCELLING:
+            # Asked about once if its CloudNativeGIS callback is late (see
+            # cng_callback.reconcile), before it can look stalled.
+            cng_callback.reconcile(job)
             expire_stalled_job(job)
     running = [job for job in running if job.status in ACTIVE_CNG_LITE_JOB_STATUSES]
 

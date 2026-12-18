@@ -37,6 +37,10 @@ services:
       LITE_API_TOKEN: ${CLOUDNATIVEGIS_API_TOKEN:-}
     ports:
       - "127.0.0.1:${CLOUDNATIVEGIS_LITE_PORT:-8100}:8000"
+    # So it can call back a host-run Django (CLOUDNATIVEGIS_CALLBACK_URL=
+    # http://host.docker.internal:8080, see .vscode/launch.json) on Linux too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]

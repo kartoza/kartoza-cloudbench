@@ -218,6 +218,20 @@ CLOUDNATIVEGIS_CONVERSION_TIMEOUT = max(
     1, int(os.environ.get("CLOUDNATIVEGIS_CONVERSION_TIMEOUT", "1800"))
 )
 CLOUDNATIVEGIS_POLL_INTERVAL = max(1, int(os.environ.get("CLOUDNATIVEGIS_POLL_INTERVAL", "5")))
+# CloudBench's own base URL as CloudNativeGIS can reach it (e.g.
+# https://cloudbench.example.com). Set, CloudNativeGIS calls back when a
+# conversion moves on - signed per job (see apps.s3.cng_callback) - instead
+# of CloudBench polling it from a thread until it's done. Empty: polling.
+CLOUDNATIVEGIS_CALLBACK_URL = os.environ.get("CLOUDNATIVEGIS_CALLBACK_URL", "").rstrip("/")
+# With callbacks: how long a conversion may go without hearing from
+# CloudNativeGIS (it reports progress every few seconds) before CloudBench
+# asks it once itself, in case a callback was lost.
+CLOUDNATIVEGIS_CALLBACK_RECONCILE_AFTER = max(
+    10, int(os.environ.get("CLOUDNATIVEGIS_CALLBACK_RECONCILE_AFTER", "120"))
+)
+# How old (seconds) a callback's signed timestamp may be: an older one -
+# replayed, say - is refused.
+CLOUDNATIVEGIS_CALLBACK_MAX_AGE = 300
 # The most conversions a bulk upload may run at once (see apps.s3.bulk).
 CLOUDNATIVEGIS_BULK_MAX_CONCURRENCY = max(
     1, int(os.environ.get("CLOUDNATIVEGIS_BULK_MAX_CONCURRENCY", "5"))
@@ -290,6 +304,8 @@ MOSAIC_MERGE_MAX_BYTES = int(os.environ.get("MOSAIC_MERGE_MAX_BYTES", str(10 * 1
 # MOSAIC_MAX_TIMEOUT seconds (default 6 hours).
 MOSAIC_TIMEOUT_PER_GB = int(os.environ.get("MOSAIC_TIMEOUT_PER_GB", "300"))
 MOSAIC_MAX_TIMEOUT = int(os.environ.get("MOSAIC_MAX_TIMEOUT", str(6 * 3600)))
+RASTER_OVERVIEW_MIN_TILES = int(os.environ.get("RASTER_OVERVIEW_MIN_TILES", "50"))
+RASTER_OVERVIEW_MAX_SIZE = int(os.environ.get("RASTER_OVERVIEW_MAX_SIZE", "4096"))
 
 CLOUDBENCH_CONFIG_DIR = os.environ.get(
     "CLOUDBENCH_CONFIG_DIR",

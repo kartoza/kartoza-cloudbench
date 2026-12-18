@@ -41,7 +41,8 @@ Two modes, chosen by `CLOUDNATIVEGIS_ON_DEMAND`:
    wait_until_healthy(): GET {url}/health, max 600s ──────────→ error
    ▼
 [PUSHING]       POST to cng-lite, with a presigned URL to the source
-[POLLING]       GET /api/v1/jobs/<id>
+[POLLING]       GET /api/v1/jobs/<id> - in a loop; or, with CLOUDNATIVEGIS_CALLBACK_URL,
+                once, then CNG calls back (apps/s3/cng_callback.py) and the run ends
 [VERIFYING]     check the results CloudNativeGIS uploaded straight to the bucket
 [PUBLISHING]    upload to S3 + Portolan catalog
    ▼
@@ -81,6 +82,23 @@ Resuming after a restart:
 | `pushing` … `publishing` | `wait_until_healthy()`, then that step |
 | `deprovisioning` | deleting the server only, then `outcome` (mosaics too) |
 | any other active mosaic | failed via `finish_job`, which still deletes its server |
+
+Callbacks (`CLOUDNATIVEGIS_CALLBACK_URL` set): the push sends CNG `{url, secret}`
+(secret = HMAC(SECRET_KEY, job id), nothing stored); CNG POSTs signed
+`processing`/`done`/`failed` events (`X-CNG-Timestamp`, `X-CNG-Signature`);
+`done`/`failed` only make CloudBench GET the job itself. POLLING -> VERIFYING is
+an atomic claim, so a callback, a `reconcile` (job quiet for
+`CLOUDNATIVEGIS_CALLBACK_RECONCILE_AFTER`, from the Jobs list / bulk
+coordinator) and a restart's resume never all publish it. A CNG that doesn't
+answer `"callback": "accepted"` is polled as before. Mosaics still poll.
+
+Sweep (`cng_lite.sweep_conversions`): what the Jobs list does for its viewer's
+jobs (`reconcile`, `expire_stalled_job`, `expire_stalled_inspection`), for every
+active job gone quiet - so a lost callback or a dead thread still times out and
+deletes its on-demand server with nobody watching. `manage.py sweep_conversions
+[--every N]`, started by `entrypoint.sh` with gunicorn
+(`CLOUDNATIVEGIS_SWEEP_INTERVAL`, default 60, 0 = off), and the "Check on quiet
+conversions" button on the admin's job list.
 
 Timeouts on the on-demand server's start/delete are GeoHosting's job, not
 CloudBench's: CloudBench polls until GeoHosting says ready/failed/deleted.
