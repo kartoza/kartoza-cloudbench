@@ -410,25 +410,63 @@ def publish_overview(s3_client, vrt_body, vrt_key, headers):
     return link_overview(vrt_body, filename), {"filename": filename, "file": portolan.file_of(body)}
 
 
-def _dataset_tiles(batch, s3_client):
-    """The batch's raster dataset tiles: [{folder, item}], one per completed GeoTIFF job."""
-    tiles = []
+def existing_dataset(s3_client, folder):
+    """`folder`'s raster dataset collection.json, or None if it doesn't hold one."""
+    try:
+        collection = json.loads(s3_client.get_object(f"{folder}/collection.json"))
+    except Exception:
+        return None
+    if any(link.get("rel") == "item" for link in collection.get("links", [])):
+        return collection
+    return None
+
+
+def _dataset_tiles(batch, s3_client, folder, existing=None):
+    """The dataset's tiles: [{folder, item}], each once.
+
+    Those `existing` (the dataset's collection.json, from an earlier batch)
+    links, then the batch's own: converted, or skipped for being published
+    already. A tile converted again keeps its place.
+    """
+    folders = [
+        posixpath.dirname(posixpath.normpath(posixpath.join(folder, link["href"])))
+        for link in (existing or {}).get("links", [])
+        if link.get("rel") == "item" and link.get("href")
+    ]
     jobs = batch.jobs.filter(kind=KIND, status=CngLiteJobStatus.COMPLETED).order_by(
         "created_at", "source_name"
     )
     for job in jobs:
         key = _data_key(job)
-        if not key:
-            continue
-        folder = posixpath.dirname(key)
-        layer_id = posixpath.basename(folder)
+        if key:
+            folders.append(posixpath.dirname(key))
+    folders += [
+        item["target"] for item in batch.skipped if item.get("kind") == KIND and item.get("target")
+    ]
+
+    def read(tile_folder):
+        key = f"{tile_folder}/{posixpath.basename(tile_folder)}.json"
         try:
-            item = json.loads(s3_client.get_object(f"{folder}/{layer_id}.json"))
+            return {"folder": tile_folder, "item": json.loads(s3_client.get_object(key))}
         except Exception:
-            logger.warning("Raster dataset tile %s: couldn't read its item", folder, exc_info=True)
-            continue
-        tiles.append({"folder": folder, "item": item})
-    return tiles
+            logger.warning("Raster dataset tile %s: couldn't read its item", tile_folder)
+            return None
+
+    with ThreadPoolExecutor(max_workers=HEADER_WORKERS) as pool:
+        return [tile for tile in pool.map(read, dict.fromkeys(folders)) if tile]
+
+
+def _tile_layer(tile):
+    """A tile as a VRT layer: {title, folder, key} (see raster_layers)."""
+    item = tile["item"]
+    href = item.get("assets", {}).get("data", {}).get("href")
+    if not href:
+        return None
+    return {
+        "title": item.get("properties", {}).get("title") or item.get("id"),
+        "folder": tile["folder"],
+        "key": posixpath.normpath(posixpath.join(tile["folder"], href)),
+    }
 
 
 def _is_ours_dataset(s3_client, folder):
@@ -783,16 +821,16 @@ def publish(batch, report=None):
 def publish_raster_dataset(batch, report=None):
     """Build and publish the batch's raster dataset: one collection, one STAC item per tile.
 
+    A dataset already in the folder (an earlier batch's, e.g. the folder's
+    previous page of files) grows: its tiles stay, the batch's are added, and
+    the VRT, overview and item mirror are rebuilt from them all.
+
     `report` is called with each step's message.
     """
     if batch.connection_id is None:
         return {"state": FAILED, "message": "The S3 connection was deleted."}
     owner = batch.owner
     s3_client = get_s3_client(str(batch.connection_id), owner)
-    tiles = _dataset_tiles(batch, s3_client)
-    if not tiles:
-        return {"state": FAILED, "message": "No dataset: nothing converted."}
-
     folder = batch.destination_prefix.rstrip("/")
     batch_folder = posixpath.dirname(folder)
     if not _is_ours_dataset(s3_client, folder):
@@ -800,8 +838,13 @@ def publish_raster_dataset(batch, report=None):
             "state": FAILED,
             "message": f'"{folder}" already holds something else than a raster dataset.',
         }
+    tiles = _dataset_tiles(batch, s3_client, folder, existing_dataset(s3_client, folder))
+    if not tiles:
+        return {"state": FAILED, "message": "No dataset: nothing converted."}
 
-    layers = raster_layers(batch, s3_client)
+    layers = sorted(
+        (layer for layer in map(_tile_layer, tiles) if layer), key=lambda layer: layer["key"]
+    )
     vrt_name = f"{posixpath.basename(folder)}.vrt"
     step = _steps(report, len(layers))
     step("read")

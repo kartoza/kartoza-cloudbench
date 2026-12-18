@@ -131,7 +131,7 @@ describe('BulkUploadDialog', () => {
 
     expect(await screen.findByText('2 of 3 · Review and options')).toBeInTheDocument()
     // The layers go to the top level, like other uploads' (checked against what is there).
-    expect(api.previewBulk).toHaveBeenCalledWith('c1', 'incoming/', 'root', '', 'c1')
+    expect(api.previewBulk).toHaveBeenCalledWith('c1', 'incoming/', 'root', '', 'c1', '')
     expect(await screen.findByText(/3 layers found/)).toBeInTheDocument()
     expect(screen.getByTestId('bulk-summary')).toHaveTextContent('3 layers, 2 at a time.')
     // Files bulk upload leaves alone are listed with why; existing layers are flagged.
@@ -196,7 +196,7 @@ describe('BulkUploadDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
 
     await screen.findByText(/3 layers found/)
-    expect(api.previewBulk).toHaveBeenCalledWith('c1', 'incoming/', 'root', '', 'c2')
+    expect(api.previewBulk).toHaveBeenCalledWith('c1', 'incoming/', 'root', '', 'c2', '')
     expect(screen.getByText(/Sandbox:\s*incoming\/\s*·/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))
@@ -303,6 +303,34 @@ describe('BulkUploadDialog', () => {
     expect(options.files).not.toContain('incoming/tile-0.tif')
   })
 
+  it('pages through a folder of more files than a batch takes, and starts the page shown', async () => {
+    const limits = { maxConcurrency: 4, maxFiles: 2, onDemand: false }
+    api.previewBulk.mockImplementation(async (...args: unknown[]) =>
+      args[5] === 'incoming/b.zip'
+        ? preview({ files: [file('c.zip', 'pmtiles')], truncated: false, limits })
+        : preview({ files: [file('a.zip', 'pmtiles'), file('b.zip', 'pmtiles')], truncated: true, limits })
+    )
+    renderDialog({ connectionId: 'c1', prefix: 'incoming' })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(/2 layers found/)
+
+    expect(screen.getByTestId('bulk-pages')).toHaveTextContent('Files 1–2 are listed')
+    expect(screen.getByRole('button', { name: 'Previous files' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Next files' }))
+
+    await screen.findByText(/1 layer found/)
+    expect(api.previewBulk).toHaveBeenLastCalledWith('c1', 'incoming/', 'root', '', 'c1', 'incoming/b.zip')
+    expect(screen.getByTestId('bulk-pages')).toHaveTextContent('Files 3–3 are listed')
+    expect(screen.getByRole('button', { name: 'Next files' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))
+    await screen.findByText('3 of 3 · Progress')
+    expect(api.startBulk).toHaveBeenCalledWith(
+      'c1',
+      expect.objectContaining({ files: ['incoming/c.zip'], startAfter: 'incoming/b.zip' })
+    )
+  })
+
   it('keeps GeoTIFFs lossless by default', async () => {
     renderDialog({ connectionId: 'c1', prefix: 'incoming' })
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
@@ -374,7 +402,7 @@ describe('BulkUploadDialog', () => {
 
     // Beside each file, the layers that exist are other folders' than at the top level.
     act(() => screen.getByLabelText('Beside each file').click())
-    await waitFor(() => expect(api.previewBulk).toHaveBeenLastCalledWith('c1', 'incoming/', 'beside', '', 'c1'))
+    await waitFor(() => expect(api.previewBulk).toHaveBeenLastCalledWith('c1', 'incoming/', 'beside', '', 'c1', ''))
     api.previewBulk.mockClear()
     act(() => screen.getByLabelText('Into one folder').click())
     const input = await screen.findByLabelText('Destination folder')
@@ -384,7 +412,7 @@ describe('BulkUploadDialog', () => {
     fireEvent.blur(input)
 
     await waitFor(() =>
-      expect(api.previewBulk).toHaveBeenLastCalledWith('c1', 'incoming/', 'folder', 'published/2026', 'c1')
+      expect(api.previewBulk).toHaveBeenLastCalledWith('c1', 'incoming/', 'folder', 'published/2026', 'c1', '')
     )
   })
 
