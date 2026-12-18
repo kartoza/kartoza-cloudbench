@@ -55,9 +55,6 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
-# The most files a folder is read for (the preview says when there were more).
-PREVIEW_LIMIT = 500
-
 OUTPUT_REASON = "Made by CloudBench (a converted layer, not a source)"
 LOOSE_PART_REASON = "Loose shapefile part: zip the shapefile first"
 UNSUPPORTED_REASON = "Not a layer CloudBench converts"
@@ -113,6 +110,11 @@ def max_processing_servers():
     return settings.CLOUDNATIVEGIS_BULK_MAX_CONCURRENCY
 
 
+def max_files():
+    """The most files of a folder a batch lists and may convert (the first ones by key)."""
+    return settings.CLOUDNATIVEGIS_BULK_MAX_FILES
+
+
 def _clean_prefix(prefix):
     """A folder as a key prefix: no leading slash, one trailing slash."""
     trimmed = (prefix or "").strip().strip("/")
@@ -161,6 +163,7 @@ def _list_files(s3_client, prefix, recursive):
     Only those directly in it unless `recursive`. Refuses a folder that is
     itself a Portolan catalog or layer: its files are CloudBench's outputs.
     """
+    limit = max_files()
     files = []
     token = None
     while True:
@@ -175,7 +178,7 @@ def _list_files(s3_client, prefix, recursive):
             if key.endswith("/") or (not recursive and "/" in key[len(prefix) :]):
                 continue
             files.append((key, obj.get("size") or 0))
-        if len(files) > PREVIEW_LIMIT or not page.get("isTruncated"):
+        if len(files) > limit or not page.get("isTruncated"):
             break
         token = page.get("nextContinuationToken")
     # The folders a catalog.json or collection.json is in: published layers and groups.
@@ -190,7 +193,7 @@ def _list_files(s3_client, prefix, recursive):
             "converted layers already. Pick the folder the source files are in."
         )
     files.sort()
-    return files[:PREVIEW_LIMIT], len(files) > PREVIEW_LIMIT, published
+    return files[:limit], len(files) > limit, published
 
 
 def list_folders(user, connection_id, prefix=""):
@@ -336,6 +339,7 @@ def preview(
         "truncated": truncated,
         "limits": {
             "maxConcurrency": max_processing_servers(),
+            "maxFiles": max_files(),
             "onDemand": settings.CLOUDNATIVEGIS_ON_DEMAND,
         },
     }
@@ -611,6 +615,18 @@ def _start_on_servers(batch, queued, running):
             _fail(job, error)
 
 
+def _reporter(batch, field):
+    """Save a build's step as its `field` state's message, while it's building."""
+
+    def report(message):
+        CngLiteBatch.objects.filter(pk=batch.pk).update(
+            **{field: {"state": bulk_vrt.BUILDING, "message": message}},
+            updated_at=timezone.now(),
+        )
+
+    return report
+
+
 def _publish_vrt(batch):
     """Build the batch's VRT collection, once its layers are all over (if it asked for one).
 
@@ -625,7 +641,7 @@ def _publish_vrt(batch):
     if not claimed:
         return
     try:
-        state = bulk_vrt.publish(batch)
+        state = bulk_vrt.publish(batch, report=_reporter(batch, "vrt"))
     except Exception as exc:
         logger.exception("Bulk upload %s: couldn't build its VRT", batch.id)
         state = {"state": bulk_vrt.FAILED, "message": f"Couldn't build the VRT: {exc}"}
@@ -649,7 +665,7 @@ def _publish_raster_dataset(batch):
     if not claimed:
         return
     try:
-        state = bulk_vrt.publish_raster_dataset(batch)
+        state = bulk_vrt.publish_raster_dataset(batch, report=_reporter(batch, "raster_dataset"))
     except Exception as exc:
         logger.exception("Bulk upload %s: couldn't build its raster dataset", batch.id)
         state = {"state": bulk_vrt.FAILED, "message": f"Couldn't build the dataset: {exc}"}

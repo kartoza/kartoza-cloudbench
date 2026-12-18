@@ -1,4 +1,4 @@
-import type { BulkBatch, BulkJob, BulkKind, BulkServers } from '../api/bulk'
+import type { BulkBatch, BulkCounts, BulkJob, BulkKind, BulkServers } from '../api/bulk'
 
 export const KIND_LABELS: Record<BulkKind, string> = {
   pmtiles: 'PMTiles + GeoParquet',
@@ -12,15 +12,7 @@ export const KIND_COLORS: Record<BulkKind, string> = {
   copc: 'teal',
 }
 
-export interface BatchCounts {
-  total: number
-  waiting: number
-  running: number
-  completed: number
-  failed: number
-  skipped: number
-  cancelled: number
-}
+export type BatchCounts = BulkCounts
 
 export function batchCounts(batch: Pick<BulkBatch, 'jobs'>): BatchCounts {
   const count = (status: BulkJob['status']) => batch.jobs.filter((job) => job.status === status).length
@@ -52,7 +44,11 @@ export function batchProgress(batch: Pick<BulkBatch, 'jobs'>): number {
 // count (which used to make a batch that failed or was cancelled outright
 // still claim everything was "done").
 export function batchSummary(batch: Pick<BulkBatch, 'jobs'>): string {
-  const counts = batchCounts(batch)
+  return countsSummary(batchCounts(batch))
+}
+
+// The same, from the counts the batch list gives (it has no layers to count).
+export function countsSummary(counts: BatchCounts): string {
   const parts = [`${counts.completed} of ${counts.total} done`]
   if (counts.running) parts.push(`${counts.running} running`)
   if (counts.failed) parts.push(`${counts.failed} failed`)

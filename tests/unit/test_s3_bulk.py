@@ -171,7 +171,8 @@ def test_what_isnt_a_source_is_left_alone(key, reason):
 
 
 @pytest.mark.django_db
-def test_preview_says_what_each_file_becomes(owner, connection, s3):
+def test_preview_says_what_each_file_becomes(owner, connection, s3, settings):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 500
     seed(s3, ["districts.zip", "dem.tif", "survey.laz", "buildings.shp", "notes.txt"], size=7)
     s3.objects["incoming/deeper/other.zip"] = b"x"  # not directly in the folder
     s3.objects["incoming/dem/old.txt"] = b"x"  # an existing layer folder for dem.tif
@@ -179,7 +180,7 @@ def test_preview_says_what_each_file_becomes(owner, connection, s3):
 
     assert result["prefix"] == "incoming/"
     assert result["truncated"] is False
-    assert result["limits"] == {"maxConcurrency": 3, "onDemand": False}
+    assert result["limits"] == {"maxConcurrency": 3, "maxFiles": 500, "onDemand": False}
     files = {f["name"]: f for f in result["files"]}
     assert set(files) == {"districts.zip", "dem.tif", "survey.laz", "buildings.shp", "notes.txt"}
     assert (files["districts.zip"]["kind"], files["districts.zip"]["size"]) == ("pmtiles", 7)
@@ -231,13 +232,29 @@ def test_preview_refuses_a_catalog_and_the_whole_bucket(owner, connection, s3):
 
 
 @pytest.mark.django_db
-def test_preview_stops_at_its_limit(owner, connection, s3):
-    seed(s3, [f"layer-{i:03}.zip" for i in range(bulk.PREVIEW_LIMIT + 5)], size=1)
+def test_preview_stops_at_its_limit(owner, connection, s3, settings):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 3
+    seed(s3, [f"layer-{i:03}.zip" for i in range(8)], size=1)
 
     result = bulk.preview(owner, str(connection.id), "incoming/")
 
-    assert len(result["files"]) == bulk.PREVIEW_LIMIT
+    # The first ones by key.
+    assert [f["name"] for f in result["files"]] == [
+        "layer-000.zip",
+        "layer-001.zip",
+        "layer-002.zip",
+    ]
     assert result["truncated"] is True
+    assert result["limits"]["maxFiles"] == 3
+
+
+@pytest.mark.django_db
+def test_a_file_past_the_limit_cant_be_started(owner, connection, s3, settings):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 3
+    seed(s3, [f"layer-{i:03}.zip" for i in range(8)], size=1)
+
+    with pytest.raises(ValueError, match="isn't in incoming/"):
+        start(owner, connection, ["layer-000.zip", "layer-005.zip"])
 
 
 def catalogued_bucket(s3):
@@ -1943,3 +1960,13 @@ def test_a_retry_runs_the_failed_layers_on_servers_again(owner, connection, s3, 
 
     job = batch.jobs.get()
     assert (job.status, job.instance_server_id) == (Status.QUEUED, None)
+
+
+@pytest.mark.django_db
+def test_a_build_step_is_saved_as_its_message(owner, connection):
+    batch = CngLiteBatch.objects.create(owner=owner, connection=connection, source_prefix="a/")
+
+    bulk._reporter(batch, "raster_dataset")("Reading the 2 GeoTIFFs")
+
+    batch.refresh_from_db()
+    assert batch.raster_dataset == {"state": "building", "message": "Reading the 2 GeoTIFFs"}

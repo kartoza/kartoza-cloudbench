@@ -22,9 +22,9 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { FiActivity, FiAlertCircle, FiCheckCircle, FiCircle, FiLayers, FiRefreshCw, FiSquare, FiXCircle } from 'react-icons/fi'
 import * as api from '../api'
-import { BULK_BATCHES_QUERY_KEY, cancelBulk, isActiveBatch, listBulk, type BulkBatch } from '../api/bulk'
+import { BULK_BATCHES_QUERY_KEY, cancelBulk, isActiveBatch, listBulk, type BulkBatchSummary } from '../api/bulk'
 import { useUIStore } from '../stores/uiStore'
-import { batchProgress, batchSummary } from '../utils/bulkBatch'
+import { countsSummary } from '../utils/bulkBatch'
 import type { ConversionJob } from '../types'
 import { isActiveJob, isActiveStatus, isCancellableJob, isReopenableGeoPackageJob, jobKindLabel, layerConversionStatuses } from '../utils/conversionJobs'
 
@@ -138,7 +138,7 @@ function JobRow({ job }: { job: ConversionJob }) {
 
 // A bulk upload is one entry here, however many layers it converts; opening
 // it shows the layers in the Bulk upload dialog.
-function BatchRow({ batch }: { batch: BulkBatch }) {
+function BatchRow({ batch }: { batch: BulkBatchSummary }) {
   const toast = useToast()
   const queryClient = useQueryClient()
   const openDialog = useUIStore((state) => state.openDialog)
@@ -163,7 +163,7 @@ function BatchRow({ batch }: { batch: BulkBatch }) {
             </Text>
           </HStack>
           <Text fontSize="xs" color="gray.500">
-            {batch.jobs.length} layers · {batch.concurrency} at a time · {relativeTime(batch.createdAt)}
+            {batch.counts.total} layers · {batch.concurrency} at a time · {relativeTime(batch.createdAt)}
           </Text>
         </Box>
         <HStack spacing={1} mt={0.5}>
@@ -178,9 +178,9 @@ function BatchRow({ batch }: { batch: BulkBatch }) {
           {batch.status === 'cancelled' && <Icon as={FiXCircle} color="gray.400" />}
         </HStack>
       </HStack>
-      {active && <Progress value={batchProgress(batch)} size="xs" colorScheme="blue" borderRadius="sm" mt={2} hasStripe isAnimated />}
+      {active && <Progress value={batch.progress} size="xs" colorScheme="blue" borderRadius="sm" mt={2} hasStripe isAnimated />}
       <HStack justify="space-between" mt={1}>
-        <Text fontSize="xs" color="gray.600">{batchSummary(batch)}</Text>
+        <Text fontSize="xs" color="gray.600">{countsSummary(batch.counts)}</Text>
         <Button
           size="xs"
           variant="link"
@@ -240,7 +240,7 @@ export default function JobsIndicator() {
   }, [jobs, isLoading, isError, toast, queryClient])
 
   // Likewise a bulk upload finishing: one seen running in this session.
-  const lastBatchStatus = useRef<Map<string, BulkBatch['status']> | null>(null)
+  const lastBatchStatus = useRef<Map<string, BulkBatchSummary['status']> | null>(null)
   useEffect(() => {
     if (!batchesLoaded) return
     const previous = lastBatchStatus.current
@@ -252,7 +252,7 @@ export default function JobsIndicator() {
           title: `Bulk upload of ${batch.prefix}: ${
             batch.status === 'completed' ? 'finished' : batch.status === 'cancelled' ? 'cancelled' : batch.status === 'partial' ? 'finished with failures' : 'failed'
           }`,
-          description: batchSummary(batch),
+          description: countsSummary(batch.counts),
           status:
             batch.status === 'completed' ? 'success' : batch.status === 'cancelled' ? 'info' : batch.status === 'partial' ? 'warning' : 'error',
           duration: 8000,

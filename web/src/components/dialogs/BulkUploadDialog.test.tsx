@@ -25,6 +25,7 @@ vi.mock('../../api/client', () => clientApi)
 
 import BulkUploadDialog from './BulkUploadDialog'
 import { useUIStore } from '../../stores/uiStore'
+import { batchCounts, batchProgress } from '../../utils/bulkBatch'
 
 const file = (name: string, kind: BulkFile['kind'], extra: Partial<BulkFile> = {}): BulkFile => ({
   key: `incoming/${name}`,
@@ -45,11 +46,12 @@ const preview = (overrides: Partial<BulkPreview> = {}): BulkPreview => ({
     file('buildings.shp', null, { skipReason: 'Loose shapefile part: zip the shapefile first' }),
   ],
   truncated: false,
-  limits: { maxConcurrency: 4, onDemand: false },
+  limits: { maxConcurrency: 4, maxFiles: 500, onDemand: false },
   ...overrides,
 })
 
-const batch = (overrides: Partial<BulkBatch> = {}): BulkBatch => ({
+// counts/progress are derived from its jobs, as the server does.
+const batch = (overrides: Partial<BulkBatch> = {}): BulkBatch => withSummary({
   id: 'b-1',
   connectionId: 'c1',
   prefix: 'incoming/',
@@ -71,6 +73,10 @@ const batch = (overrides: Partial<BulkBatch> = {}): BulkBatch => ({
   ],
   ...overrides,
 })
+
+function withSummary(fields: Omit<BulkBatch, 'counts' | 'progress'>): BulkBatch {
+  return { ...fields, counts: batchCounts(fields), progress: batchProgress(fields) }
+}
 
 function renderDialog(data: Record<string, unknown> = { connectionId: 'c1' }) {
   useUIStore.getState().openDialog('s3bulk', { mode: 'create', data })
@@ -288,6 +294,15 @@ describe('BulkUploadDialog', () => {
     expect(await screen.findByTestId('bulk-vrt')).toHaveTextContent('VRT of 2 rasters: incoming-vrt/incoming-vrt.vrt')
   })
 
+  it('shows the step the dataset is being built at', async () => {
+    api.getBulk.mockResolvedValue(
+      batch({ rasterDataset: { state: 'building', message: 'Reading the 1000 GeoTIFFs' } })
+    )
+    renderDialog({ batchId: 'b-1', connectionId: 'c1' })
+
+    expect(await screen.findByTestId('bulk-dataset')).toHaveTextContent('Reading the 1000 GeoTIFFs')
+  })
+
   it('says why there is no VRT', async () => {
     api.getBulk.mockResolvedValue(
       batch({ vrt: { state: 'failed', message: 'The folder "incoming-vrt" already holds something else.' } })
@@ -335,7 +350,7 @@ describe('BulkUploadDialog', () => {
     ]
 
     beforeEach(() => {
-      api.previewBulk.mockResolvedValue(preview({ limits: { maxConcurrency: 3, onDemand: true } }))
+      api.previewBulk.mockResolvedValue(preview({ limits: { maxConcurrency: 3, maxFiles: 500, onDemand: true } }))
       clientApi.getConversionToolStatus.mockResolvedValue({
         cloudnativegis: { available: true, onDemand: true, servers },
       })

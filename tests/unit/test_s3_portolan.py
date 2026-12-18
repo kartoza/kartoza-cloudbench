@@ -13,6 +13,7 @@ from rest_framework.test import APIClient
 from apps.s3 import portolan
 from apps.s3.cng_lite import host_contact_email
 from apps.s3.models import S3Connection
+from apps.s3.portolan import fcntl
 from tests.unit.fake_s3 import FakeS3
 
 TABLE_INFO = {
@@ -376,6 +377,66 @@ def test_two_layers_finishing_together_dont_drop_each_others_catalog_link():
         "./a/collection.json",
         "./b/collection.json",
     }
+
+
+def held_elsewhere(path):
+    """Hold the catalog's flock on `path` as another process would: its own open file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+b")
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    return handle
+
+
+@pytest.mark.skipif(fcntl is None, reason="no flock on this platform")
+def test_a_catalog_update_waits_for_another_process_holding_the_lock(settings, tmp_path):
+    # A layer published by another gunicorn worker (its callback landed there).
+    settings.CLOUDBENCH_CACHE_DIR = str(tmp_path)
+    bucket = FakeBucket()
+    other_process = held_elsewhere(portolan.catalog_lock_path())
+    done = []
+
+    def add_rivers():
+        portolan.ensure_root_catalog(bucket, folder="rivers", title="Rivers")
+        done.append("rivers")
+
+    thread = threading.Thread(target=add_rivers)
+    thread.start()
+    thread.join(timeout=0.2)
+    assert done == []  # waiting for the other process, not writing over it
+    other_process.close()
+    thread.join(timeout=2)
+    assert done == ["rivers"]
+
+
+@pytest.mark.skipif(fcntl is None, reason="no flock on this platform")
+def test_the_catalog_lock_is_reentrant_and_released_by_the_outermost_hold(settings, tmp_path):
+    settings.CLOUDBENCH_CACHE_DIR = str(tmp_path)
+    path = portolan.catalog_lock_path()
+
+    def free():
+        with path.open("a+b") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    with portolan._CATALOG_LOCK:
+        with portolan._CATALOG_LOCK:  # e.g. _prune_catalog recursing
+            assert not free()
+        assert not free()  # the inner hold's end doesn't let go of the file
+    assert free()
+
+
+def test_the_catalog_lock_carries_on_per_process_without_its_file(settings, tmp_path):
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("")
+    settings.CLOUDBENCH_CACHE_DIR = str(blocker)  # locks/ can't be made under a file
+    bucket = FakeBucket()
+
+    portolan.ensure_root_catalog(bucket, folder="roads", title="Roads")
+
+    assert bucket.json("catalog.json")["links"]
 
 
 def test_republishing_a_layer_does_not_duplicate_links():
