@@ -5,9 +5,9 @@ import maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { Protocol } from 'pmtiles'
 import { cogProtocol } from '@geomatico/maplibre-cog-protocol'
-import { getPmtilesStyle } from '../api/mapExplorer'
+import { loadLayerOntoMap, applyPmtilesVectorStyle, layerIdFor, getPmtilesStyle } from '@kartoza/map-explorer'
+import { cloudbenchDataSource } from '../mapExplorer/cloudbenchDataSource'
 import { useUIStore } from '../stores/uiStore'
-import { loadLayerOntoMap, applyPmtilesVectorStyle, layerIdFor } from './MapExplorer/layerLoader'
 import { applyBasemap } from '../config/basemap'
 
 const LAYER_COLOR = '#54A2CC'
@@ -50,7 +50,7 @@ export default function S3MapPreview({ connectionId, bucketName, objectKey, form
     const layerId = layerIdFor({ connectionId, bucketName, key: objectKey, format })
 
     mapInstance.on('load', () => {
-      loadLayerOntoMap(mapInstance, protocol, connectionId, {
+      loadLayerOntoMap(cloudbenchDataSource, mapInstance, protocol, connectionId, {
         id: layerId,
         key: objectKey,
         format,
@@ -68,7 +68,7 @@ export default function S3MapPreview({ connectionId, bucketName, objectKey, form
           setIsLoading(false)
 
           if (!isVector) return
-          getPmtilesStyle(connectionId, objectKey).then((style) => {
+          getPmtilesStyle(cloudbenchDataSource, connectionId, objectKey).then((style) => {
             if (!style) return
             applyPmtilesVectorStyle(mapInstance, layerId, sourceLayer ?? 'default', LAYER_COLOR, 100, style)
           })
