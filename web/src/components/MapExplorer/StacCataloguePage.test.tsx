@@ -71,6 +71,7 @@ function renderPage() {
 describe('StacCataloguePage', () => {
   beforeEach(() => {
     getCatalogue.mockReset().mockResolvedValue(CATALOGUE)
+    getS3PresignedUrl.mockReset().mockResolvedValue('https://bucket.example/thumbnail.png')
     openStyleEditor.mockReset()
   })
 
@@ -158,7 +159,7 @@ describe('StacCataloguePage', () => {
   })
 
   it('browses a large raster dataset a page at a time, without opening every tile at once', async () => {
-    withDataset(130)
+    withDataset(70)
     renderPage()
 
     await screen.findByText('Waterdiepte')
@@ -168,9 +169,9 @@ describe('StacCataloguePage', () => {
     expect(screen.queryByText('Tile 60')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open all on map' })).toBeDisabled()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Show more (70 left)' }))
-    expect(screen.getByText('Tile 60')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Show more (10 left)' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Show more (10 left)' }))
+    expect(screen.getByText('Tile 69')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Show more/ })).not.toBeInTheDocument()
   })
 
   it('still renders when the catalogue fails to load', async () => {
