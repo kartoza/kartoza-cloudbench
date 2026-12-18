@@ -634,11 +634,27 @@ def _is_ours(s3_client, folder):
     )
 
 
-def publish(batch):
+def _steps(report, count):
+    """`report` called with the build's current step, for `count` rasters."""
+    report = report or (lambda _message: None)
+
+    def step(name):
+        if name == "read":
+            report(f"Reading the {count} GeoTIFFs")
+        elif name == "overview" and count >= settings.RASTER_OVERVIEW_MIN_TILES:
+            report("Building the low-resolution overview (several minutes for many tiles)")
+        elif name == "publish":
+            report("Publishing to the catalog")
+
+    return step
+
+
+def publish(batch, report=None):
     """Build and publish the batch's VRT collection; returns the batch's new `vrt` state.
 
     {state: done, folder, key, count, leftOut} - or `skipped`, with why (fewer
-    than two converted rasters, or nothing alike), or `failed`.
+    than two converted rasters, or nothing alike), or `failed`. `report` is
+    called with each step's message.
     """
     if batch.connection_id is None:
         return {"state": FAILED, "message": "The S3 connection was deleted."}
@@ -663,13 +679,17 @@ def publish(batch):
             "state": FAILED,
             "message": f'"{folder}" or "{key}" already holds something else: pick another VRT name.',
         }
+    step = _steps(report, len(layers))
+    step("read")
     body, covered, left_out, extents, headers = build_vrt(s3_client, layers, folder, filename)
     if len(covered) < MIN_RASTERS:
         why = "; ".join(f"{layer['title']} is {reason}" for layer, reason in left_out[:3])
         return {"state": SKIPPED, "message": f"No VRT: the rasters aren't alike ({why})."}
+    step("overview")
     # Uploaded before the VRT that links it.
     body, overview = publish_overview(s3_client, body, key, headers)
     overview_name = overview["filename"] if overview else None
+    step("publish")
 
     title = portolan.prettify(posixpath.basename(folder))
     license_id = portolan.normalize_license(batch.license)
@@ -760,8 +780,11 @@ def publish(batch):
     return state
 
 
-def publish_raster_dataset(batch):
-    """Build and publish the batch's raster dataset: one collection, one STAC item per tile."""
+def publish_raster_dataset(batch, report=None):
+    """Build and publish the batch's raster dataset: one collection, one STAC item per tile.
+
+    `report` is called with each step's message.
+    """
     if batch.connection_id is None:
         return {"state": FAILED, "message": "The S3 connection was deleted."}
     owner = batch.owner
@@ -780,12 +803,16 @@ def publish_raster_dataset(batch):
 
     layers = raster_layers(batch, s3_client)
     vrt_name = f"{posixpath.basename(folder)}.vrt"
+    step = _steps(report, len(layers))
+    step("read")
     body, covered, left_out, _extents, headers = build_vrt(
         s3_client, layers, f"{folder}/{vrt_name}", vrt_name
     )
+    step("overview")
     # Uploaded before the VRT that links it.
     body, overview = publish_overview(s3_client, body, f"{folder}/{vrt_name}", headers)
     overview_name = overview["filename"] if overview else None
+    step("publish")
     vrt = {"filename": vrt_name, "file": portolan.file_of(body)}
     s3_client.put_object(
         key=f"{folder}/{vrt_name}", body=body, content_type=portolan_mosaic.VRT_MEDIA_TYPE

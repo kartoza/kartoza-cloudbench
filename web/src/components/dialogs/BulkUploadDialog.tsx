@@ -63,6 +63,7 @@ import {
   type BulkJob,
   type BulkDestination,
   type BulkOptions,
+  type BulkVrt,
   type OnExists,
 } from '../../api/bulk'
 import {
@@ -714,6 +715,20 @@ function ReviewStep({
 }
 
 // Step 3: the batch, as it runs - it carries on if the dialog is closed.
+function BuildStatus({ build, pending, testId }: { build: BulkVrt; pending: string; testId: string }) {
+  return (
+    <HStack spacing={1.5} mt={1} data-testid={testId}>
+      {build.state === 'building' && <Spinner size="xs" color="blue.500" />}
+      <Text
+        fontSize="xs"
+        color={build.state === 'failed' ? 'red.600' : build.state === 'done' ? 'green.700' : 'gray.600'}
+      >
+        {build.message ?? (build.state === 'pending' ? pending : '')}
+      </Text>
+    </HStack>
+  )
+}
+
 function ProgressStep({ batchId, onClose }: { batchId: string; onClose: () => void }) {
   const toast = useToast()
   const queryClient = useQueryClient()
@@ -809,14 +824,14 @@ function ProgressStep({ batchId, onClose }: { batchId: string; onClose: () => vo
               </Text>
             )}
             {batch.vrt && (
-              <Text
-                fontSize="xs"
-                mt={1}
-                data-testid="bulk-vrt"
-                color={batch.vrt.state === 'failed' ? 'red.600' : batch.vrt.state === 'done' ? 'green.700' : 'gray.600'}
-              >
-                {batch.vrt.message ?? (batch.vrt.state === 'pending' ? 'A VRT follows once the layers are done' : '')}
-              </Text>
+              <BuildStatus build={batch.vrt} pending="A VRT follows once the layers are done" testId="bulk-vrt" />
+            )}
+            {batch.rasterDataset && (
+              <BuildStatus
+                build={batch.rasterDataset}
+                pending="The dataset follows once the layers are done"
+                testId="bulk-dataset"
+              />
             )}
             <Text fontSize="xs" color="gray.600" mt={1} data-testid="bulk-summary-line">
               {batchSummary(batch)}

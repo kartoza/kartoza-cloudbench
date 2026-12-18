@@ -115,6 +115,33 @@ def test_builds_even_when_upload_temp_dir_was_never_created(
 
 
 @pytest.mark.django_db
+def test_building_the_vrt_reports_each_step(batch, s3, scratch, settings):
+    settings.RASTER_OVERVIEW_MIN_TILES = 2
+    convert(batch, s3, scratch, "a", west=300000)
+    convert(batch, s3, scratch, "b", west=301000)
+    steps = []
+
+    bulk_vrt.publish(batch, report=steps.append)
+
+    assert steps == [
+        "Reading the 2 GeoTIFFs",
+        "Building the low-resolution overview (several minutes for many tiles)",
+        "Publishing to the catalog",
+    ]
+
+
+@pytest.mark.django_db
+def test_building_the_dataset_reports_each_step(tile_batch, s3, scratch):
+    for index, name in enumerate(["a", "b"]):
+        convert_tile(tile_batch, s3, scratch, name, west=300000 + index * 1000)
+    steps = []
+
+    bulk_vrt.publish_raster_dataset(tile_batch, report=steps.append)
+
+    assert steps == ["Reading the 2 GeoTIFFs", "Publishing to the catalog"]
+
+
+@pytest.mark.django_db
 def test_the_vrt_collection_covers_every_raster_with_relative_paths(batch, s3, scratch):
     for index, name in enumerate(["a", "b", "c"]):
         convert(batch, s3, scratch, name, west=300000 + index * 1000)

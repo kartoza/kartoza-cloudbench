@@ -171,7 +171,8 @@ def test_what_isnt_a_source_is_left_alone(key, reason):
 
 
 @pytest.mark.django_db
-def test_preview_says_what_each_file_becomes(owner, connection, s3):
+def test_preview_says_what_each_file_becomes(owner, connection, s3, settings):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 500
     seed(s3, ["districts.zip", "dem.tif", "survey.laz", "buildings.shp", "notes.txt"], size=7)
     s3.objects["incoming/deeper/other.zip"] = b"x"  # not directly in the folder
     s3.objects["incoming/dem/old.txt"] = b"x"  # an existing layer folder for dem.tif
@@ -1959,3 +1960,13 @@ def test_a_retry_runs_the_failed_layers_on_servers_again(owner, connection, s3, 
 
     job = batch.jobs.get()
     assert (job.status, job.instance_server_id) == (Status.QUEUED, None)
+
+
+@pytest.mark.django_db
+def test_a_build_step_is_saved_as_its_message(owner, connection):
+    batch = CngLiteBatch.objects.create(owner=owner, connection=connection, source_prefix="a/")
+
+    bulk._reporter(batch, "raster_dataset")("Reading the 2 GeoTIFFs")
+
+    batch.refresh_from_db()
+    assert batch.raster_dataset == {"state": "building", "message": "Reading the 2 GeoTIFFs"}

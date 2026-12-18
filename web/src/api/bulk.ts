@@ -130,6 +130,8 @@ export interface BulkBatchSummary {
   onExists: OnExists
   // Null when no VRT was asked for.
   vrt?: BulkVrt | null
+  // Null unless its GeoTIFFs make one dataset.
+  rasterDataset?: BulkVrt | null
   // Null without on-demand servers.
   servers?: BulkServers | null
   createdAt: string

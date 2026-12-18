@@ -294,6 +294,15 @@ describe('BulkUploadDialog', () => {
     expect(await screen.findByTestId('bulk-vrt')).toHaveTextContent('VRT of 2 rasters: incoming-vrt/incoming-vrt.vrt')
   })
 
+  it('shows the step the dataset is being built at', async () => {
+    api.getBulk.mockResolvedValue(
+      batch({ rasterDataset: { state: 'building', message: 'Reading the 1000 GeoTIFFs' } })
+    )
+    renderDialog({ batchId: 'b-1', connectionId: 'c1' })
+
+    expect(await screen.findByTestId('bulk-dataset')).toHaveTextContent('Reading the 1000 GeoTIFFs')
+  })
+
   it('says why there is no VRT', async () => {
     api.getBulk.mockResolvedValue(
       batch({ vrt: { state: 'failed', message: 'The folder "incoming-vrt" already holds something else.' } })

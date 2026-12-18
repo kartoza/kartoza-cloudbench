@@ -615,6 +615,18 @@ def _start_on_servers(batch, queued, running):
             _fail(job, error)
 
 
+def _reporter(batch, field):
+    """Save a build's step as its `field` state's message, while it's building."""
+
+    def report(message):
+        CngLiteBatch.objects.filter(pk=batch.pk).update(
+            **{field: {"state": bulk_vrt.BUILDING, "message": message}},
+            updated_at=timezone.now(),
+        )
+
+    return report
+
+
 def _publish_vrt(batch):
     """Build the batch's VRT collection, once its layers are all over (if it asked for one).
 
@@ -629,7 +641,7 @@ def _publish_vrt(batch):
     if not claimed:
         return
     try:
-        state = bulk_vrt.publish(batch)
+        state = bulk_vrt.publish(batch, report=_reporter(batch, "vrt"))
     except Exception as exc:
         logger.exception("Bulk upload %s: couldn't build its VRT", batch.id)
         state = {"state": bulk_vrt.FAILED, "message": f"Couldn't build the VRT: {exc}"}
@@ -653,7 +665,7 @@ def _publish_raster_dataset(batch):
     if not claimed:
         return
     try:
-        state = bulk_vrt.publish_raster_dataset(batch)
+        state = bulk_vrt.publish_raster_dataset(batch, report=_reporter(batch, "raster_dataset"))
     except Exception as exc:
         logger.exception("Bulk upload %s: couldn't build its raster dataset", batch.id)
         state = {"state": bulk_vrt.FAILED, "message": f"Couldn't build the dataset: {exc}"}
