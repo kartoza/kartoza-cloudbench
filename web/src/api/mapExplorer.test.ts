@@ -7,14 +7,13 @@ import type { Mock } from 'vitest'
 import {
   getLayerCollection,
   getLayerCollections,
-  getPmtilesStyle,
   getS3PresignedUrl,
+  getStyleFile,
   listAllLayerObjects,
   listCogObjects,
   listPmtilesObjects,
   getCatalogue,
   openStyleEditor,
-  styleKeyForPmtiles,
 } from './mapExplorer'
 
 const pmtilesMock = vi.hoisted(() => ({
@@ -162,11 +161,6 @@ describe('mapExplorer API', () => {
     await expect(listAllLayerObjects()).resolves.toEqual({ hasConnections: false, entries: [] })
   })
 
-  it('styleKeyForPmtiles points at the sibling styles folder', () => {
-    expect(styleKeyForPmtiles('a/b/roads.pmtiles')).toBe('a/b/styles/default.json')
-    expect(styleKeyForPmtiles('roads.pmtiles')).toBe('styles/default.json')
-  })
-
   it('getS3PresignedUrl posts the expiration and encodes each key segment', async () => {
     stubFetch(() => json({ url: 'https://signed.test/x' }))
 
@@ -181,19 +175,18 @@ describe('mapExplorer API', () => {
     })
   })
 
-  it('getPmtilesStyle returns the saved style, or null when missing or unreachable', async () => {
-    stubFetch((url) =>
-      url.includes('/s3/presigned/') ? json({ url: 'https://signed.test/style' }) : json({ a: 1 }),
-    )
-    await expect(getPmtilesStyle('c1', 'l/roads.pmtiles')).resolves.toEqual({ a: 1 })
+  it('getStyleFile returns the saved style, or null when missing or unreachable', async () => {
+    stubFetch(() => json({ a: 1 }))
+    await expect(getStyleFile('c1', 'l/styles/default.json')).resolves.toEqual({ a: 1 })
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/s3/proxy/c1/l/styles/default.json')
 
-    stubFetch((url) =>
-      url.includes('/s3/presigned/') ? json({ url: 'https://signed.test/style' }) : json({}, 404),
-    )
-    await expect(getPmtilesStyle('c1', 'l/roads.pmtiles')).resolves.toBeNull()
+    stubFetch(() => json({}, 404))
+    await expect(getStyleFile('c1', 'l/styles/default.json')).resolves.toBeNull()
 
-    stubFetch(() => json({ error: 'nope' }, 500))
-    await expect(getPmtilesStyle('c1', 'l/roads.pmtiles')).resolves.toBeNull()
+    stubFetch(() => {
+      throw new Error('network')
+    })
+    await expect(getStyleFile('c1', 'l/styles/default.json')).resolves.toBeNull()
   })
 
   function openedStyle(open: ReturnType<typeof vi.fn>) {

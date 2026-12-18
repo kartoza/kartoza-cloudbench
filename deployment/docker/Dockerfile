@@ -2,7 +2,7 @@
 # since vanilla Maputnik needs Node 22+, newer than the main frontend
 # requires. Its output is copied into web/public/maputnik/ below, so
 # Vite's own build bundles it into ./static/ same-origin as the app (see
-# web/src/components/MapExplorer/StyleEditorDialog.tsx). Requires the
+# web/src/api/mapExplorer.ts). Requires the
 # submodule to be checked out on the host before `docker build` runs:
 #   git submodule update --init maputnik
 FROM node:22-bookworm AS maputnik-build

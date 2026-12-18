@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { MapExplorerLayerRef } from '../utils/mapViewUrl'
+import type { MapExplorerLayerRef } from '@kartoza/map-explorer'
 
 // Export MapViewState for use in preview components
 export interface MapViewState {

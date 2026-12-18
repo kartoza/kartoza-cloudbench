@@ -26,6 +26,7 @@
     "@fontsource/nunito": "^5.3.0",
     "@fontsource/roboto": "^5.3.0",
     "@geomatico/maplibre-cog-protocol": "^0.9.3",
+    "@kartoza/map-explorer": "https://github.com/kartoza/map-explorer/releases/download/v0.1.0-rc.2/kartoza-map-explorer-0.1.0-rc.2.tgz",
     "@qgis-js/utils": "^0.0.5",
     "@tanstack/react-query": "^5.17.19",
     "@uiw/react-codemirror": "^4.21.21",

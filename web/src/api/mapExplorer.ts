@@ -9,11 +9,15 @@
 import { PMTiles } from 'pmtiles'
 import { API_BASE, handleResponse } from './common'
 import { getS3Connections, getS3ProxyURL, uploadToS3 } from './s3'
+import { styleKeyForPmtiles } from '@kartoza/map-explorer'
+import type {
+  CatalogueConnection,
+  LayerCollectionDetail,
+  LayerCollectionSummary,
+  S3LayerCatalog,
+  S3LayerCatalogEntry,
+} from '@kartoza/map-explorer'
 import { POINTS_ONLY, POLYGONS_ONLY } from '../utils/geometryFilters'
-
-// What Map Explorer renders: vector/raster PMTiles, an EPSG:3857 COG, or a
-// COPC point cloud (drawn by maplibre-gl-lidar).
-export type LayerFormat = 'pmtiles' | 'cog' | 'copc'
 
 export interface S3PmtilesObject {
   key: string
@@ -86,40 +90,6 @@ export async function listCogObjects(connectionId: string): Promise<S3PmtilesObj
   return objects.filter((obj) => /_3857\.[^./]+$/i.test(obj.key))
 }
 
-export interface S3LayerCatalogEntry {
-  connectionId: string
-  connectionName: string
-  bucketName: string
-  key: string
-  format: LayerFormat
-}
-
-export interface S3LayerCatalog {
-  /** Whether any S3 connection is configured at all (independent of whether any hold layers). */
-  hasConnections: boolean
-  entries: S3LayerCatalogEntry[]
-}
-
-export interface LayerCollectionSummary {
-  id: string
-  connectionId: string
-  bucket: string
-  name: string
-  sourceName: string
-  itemCount: number
-  createdAt: string
-}
-
-export interface LayerCollectionItem {
-  name: string
-  key: string
-  format: LayerFormat
-}
-
-export interface LayerCollectionDetail extends LayerCollectionSummary {
-  items: LayerCollectionItem[]
-}
-
 // Lists the current user's layer collections — one per GeoPackage published to
 // a bucket (its Portolan sub-catalog), grouping every layer/table it produced.
 export async function getLayerCollections(): Promise<LayerCollectionSummary[]> {
@@ -130,43 +100,6 @@ export async function getLayerCollections(): Promise<LayerCollectionSummary[]> {
 export async function getLayerCollection(id: string): Promise<LayerCollectionDetail> {
   const response = await fetch(`${API_BASE}/s3/collections/${encodeURIComponent(id)}`)
   return handleResponse(response)
-}
-
-export interface CatalogueLayerEntry {
-  kind: 'layer'
-  name: string
-  // The file Map Explorer renders: a PMTiles, or an EPSG:3857 COG.
-  key: string
-  format: LayerFormat
-  folder: string
-  thumbnailKey: string | null
-  size: number | null
-  updated: string | null
-}
-
-// A GeoPackage: its sub-catalog and the layers/tables published from it.
-export interface CatalogueGroupEntry {
-  kind: 'group'
-  id: string
-  name: string
-  folder: string
-  sourceName: string
-  sourceKey: string | null
-  itemCount: number
-  thumbnailKey: string | null
-  updated: string
-  layers: CatalogueLayerEntry[]
-}
-
-export type CatalogueEntry = CatalogueLayerEntry | CatalogueGroupEntry
-
-export interface CatalogueConnection {
-  connectionId: string
-  connectionName: string
-  bucket: string
-  // False when the bucket has no catalog and its map-ready files were scanned instead.
-  fromCatalog: boolean
-  entries: CatalogueEntry[]
 }
 
 // Every S3 connection's layers and GeoPackages, in its catalog's hierarchy.
@@ -220,23 +153,6 @@ export async function listAllLayerObjects(): Promise<S3LayerCatalog> {
   }
 
   return { hasConnections: connections.length > 0, entries }
-}
-
-// Every converted layer lives in its own folder alongside a styles/ folder
-// holding its default MapLibre style (see apps.s3.portolan.finalize_layer on
-// the backend) — the pmtiles file's parent directory is that layer folder.
-export function styleKeyForPmtiles(pmtilesKey: string): string {
-  const lastSlash = pmtilesKey.lastIndexOf('/')
-  const folder = lastSlash >= 0 ? pmtilesKey.slice(0, lastSlash) : ''
-  return folder ? `${folder}/styles/default.json` : 'styles/default.json'
-}
-
-// Fetches a PMTiles layer's saved style, if one exists.
-export async function getPmtilesStyle(
-  connectionId: string,
-  pmtilesKey: string
-): Promise<Record<string, unknown> | null> {
-  return getStyleFile(connectionId, styleKeyForPmtiles(pmtilesKey))
 }
 
 // Fetches a style file by its own key, if it exists.
@@ -293,7 +209,7 @@ export async function openStyleEditor(
     // Raster PMTiles or unreadable metadata/header — Maputnik falls back to its own default view.
   }
 
-  const existing = await getPmtilesStyle(connectionId, pmtilesKey)
+  const existing = await getStyleFile(connectionId, styleKeyForPmtiles(pmtilesKey))
   const style =
     existing ??
     {
