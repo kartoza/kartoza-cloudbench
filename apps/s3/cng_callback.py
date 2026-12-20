@@ -176,7 +176,7 @@ def past_deadline(job_id):
     return timezone.now() - pushed > timedelta(seconds=conversion_timeout(job.input_size))
 
 
-def reconcile(job, background=True):
+def reconcile(job, in_background=True):
     """Ask CloudNativeGIS about `job` once, if it's polling and hasn't heard from it lately."""
     if not enabled() or job.status != CngLiteJobStatus.POLLING:
         return False
@@ -187,7 +187,7 @@ def reconcile(job, background=True):
     if not claimed:
         return False
     logger.info("Conversion %s: no callback lately, asking CloudNativeGIS", job.pk)
-    if background:
+    if in_background:
         _carry_on(job.pk)
     else:
         carry_on(job.pk)

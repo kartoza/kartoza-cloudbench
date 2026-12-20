@@ -122,7 +122,7 @@ def test_a_name_that_isnt_a_background_task_isnt_run():
     BackgroundTask.objects.create(name="os.system", args=["true"])
     with (
         patch("apps.s3.background.threading.Thread", Inline),
-        patch("os.system") as system,
+        patch("os.system", spec=["__call__"]) as system,
     ):
         background.run_waiting()
 
@@ -181,7 +181,12 @@ def test_holding_again_in_the_same_thread_keeps_it_held():
 def job(django_user_model):
     owner = django_user_model.objects.create(username="worker-owner")
     return CngLiteJob.objects.create(
-        kind="cog", owner=owner, bucket="data", source_name="a.tif", output_key="a"
+        kind="cog",
+        owner=owner,
+        bucket="data",
+        source_name="a.tif",
+        input_size=1,
+        output_key="a",
     )
 
 
@@ -235,7 +240,12 @@ def test_resume_leaves_a_job_the_worker_has_a_task_for(job):
 
 def test_resume_leaves_a_job_finished_since_it_was_listed(job):
     later = CngLiteJob.objects.create(
-        kind="cog", owner=job.owner, bucket="data", source_name="b.tif", output_key="b"
+        kind="cog",
+        owner=job.owner,
+        bucket="data",
+        source_name="b.tif",
+        input_size=1,
+        output_key="b",
     )
     ran = []
 
@@ -251,7 +261,12 @@ def test_resume_leaves_a_job_finished_since_it_was_listed(job):
 
 def test_the_worker_drops_the_interrupted_resumes_and_runs_the_waiting(worker_mode, job):
     other = CngLiteJob.objects.create(
-        kind="cog", owner=job.owner, bucket="data", source_name="b.tif", output_key="b"
+        kind="cog",
+        owner=job.owner,
+        bucket="data",
+        source_name="b.tif",
+        input_size=1,
+        output_key="b",
     )
     BackgroundTask.objects.create(
         name="tests.unit.test_s3_background.record",

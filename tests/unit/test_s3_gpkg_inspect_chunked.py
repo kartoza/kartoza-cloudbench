@@ -336,7 +336,7 @@ def test_with_a_worker_the_staging_is_a_task_it_runs(settings, tmp_path, api, co
     assert uploaded == {}
 
     with (
-        patch("apps.s3.background.threading.Thread", Inline),
+        patch("apps.s3.background.threading", Mock(Thread=Inline)),
         patch("apps.s3.background.close_old_connections"),
         patch("apps.s3.pmtiles.get_s3_client", return_value=client),
         patch("apps.s3.pmtiles.CNGProcessingClient.inspect") as inspect,

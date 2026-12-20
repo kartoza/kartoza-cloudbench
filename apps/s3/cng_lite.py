@@ -315,12 +315,12 @@ def stalled_after():
     return settings.CLOUDNATIVEGIS_CONVERSION_TIMEOUT + 120
 
 
-def expire_stalled_job(job, background=True):
+def expire_stalled_job(job, in_background=True):
     """Fail `job` if it's active but hasn't been updated for too long.
 
     Ended through finish_job, like any failed job: on demand, its server is
     deleted first. That waits for GeoHosting, so it's done in the
-    background - or here with `background` off (see sweep_conversions);
+    background - or here with `in_background` off (see sweep_conversions);
     without a server to delete it's ended straight away. True if it was
     this caller's to end.
     """
@@ -335,7 +335,7 @@ def expire_stalled_job(job, background=True):
         return False
     shutil.rmtree(job_directory(job.kind, job.pk), ignore_errors=True)
     job.refresh_from_db()
-    if job.deprovisions and background:
+    if job.deprovisions and in_background:
         background.start(_end_stalled_job_in_background, job.id)
     else:
         _end_stalled_job(job)
@@ -408,9 +408,9 @@ def _sweep_job(job_id):
             return
         if is_awaiting_layer_selection(job):
             # Nothing runs it: only a human picking its layers moves it on.
-            expire_stalled_inspection(job, background=False)
-        elif not cng_callback.reconcile(job, background=False):
-            expire_stalled_job(job, background=False)
+            expire_stalled_inspection(job, in_background=False)
+        elif not cng_callback.reconcile(job, in_background=False):
+            expire_stalled_job(job, in_background=False)
     except Exception:
         logger.exception("Job %s: couldn't check on it", job_id)
     finally:
@@ -1357,7 +1357,7 @@ def cancel_inspection(job):
     _finish_idle_inspection(job, CngLiteJobStatus.CANCELLED, "Conversion cancelled")
 
 
-def expire_stalled_inspection(job, background=True):
+def expire_stalled_inspection(job, in_background=True):
     """Give up on a GeoPackage job left awaiting layer selection too long.
 
     Unlike a running conversion, nothing updates this job once inspection
@@ -1368,7 +1368,7 @@ def expire_stalled_inspection(job, background=True):
     otherwise leave an on-demand server running - and billed - forever,
     since there's no reaper for those yet (see GeoHosting's G5). A no-op
     unless `job` is actually stale. Its server deleted in the background,
-    or here with `background` off (see sweep_conversions). True if it was
+    or here with `in_background` off (see sweep_conversions). True if it was
     this caller's to give up on.
     """
     cutoff = timezone.now() - timedelta(seconds=settings.CLOUDNATIVEGIS_LAYER_SELECTION_TIMEOUT)
@@ -1381,7 +1381,7 @@ def expire_stalled_inspection(job, background=True):
         return False
     job.refresh_from_db()
     message = "Gave up waiting for layers to be picked"
-    if background:
+    if in_background:
         _finish_idle_inspection(job, CngLiteJobStatus.CANCELLED, message)
     else:
         finish_job(job, CngLiteJobStatus.CANCELLED, message=message)
