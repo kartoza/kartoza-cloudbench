@@ -1,9 +1,7 @@
 """CloudNativeGIS calling back when a conversion moves on, instead of being polled.
 
 With settings.CLOUDNATIVEGIS_CALLBACK_URL set, a conversion's push sends
-CloudNativeGIS a callback - `{url, secret}` - and its thread ends there, the
-job left POLLING: nothing in CloudBench waits for it, so nothing is lost
-when the process that pushed it goes away (a gunicorn worker recycled, say).
+CloudNativeGIS a callback - `{url, secret}`.
 CloudNativeGIS then POSTs to the URL:
 
     POST /api/s3/conversion/callback/<job id>
@@ -13,32 +11,22 @@ CloudNativeGIS then POSTs to the URL:
      "detail": "...", "progress": 0.4}
 
 - Every job has its own secret, derived from the job's id and SECRET_KEY
-  (callback_secret): nothing to store, and one job's secret - all a
-  CloudNativeGIS server is ever given - says nothing about any other's.
+  (callback_secret).
 - A callback whose signature doesn't match, or whose timestamp is more
-  than CLOUDNATIVEGIS_CALLBACK_MAX_AGE old (a replay), is refused (401),
-  the same way whether or not the job exists.
+  than CLOUDNATIVEGIS_CALLBACK_MAX_AGE old (a replay), is refused (401).
 - It's a notification, not a result: "processing" only updates the job's
   progress message; "done"/"failed" has CloudBench GET the job from
   CloudNativeGIS itself, with its own token, then check what was uploaded
-  to the bucket as always (CNGProcessingClient.verify). A forged or
-  replayed callback can at most make it ask once more.
+  to the bucket as always (CNGProcessingClient.verify).
 - Only for the CloudNativeGIS job the conversion is waiting on (its
   `cng_job_id`), while it's POLLING: a late callback - for a job resubmitted
   since, or already carried on - changes nothing.
-
-A callback can still be lost (CloudBench restarting as it was sent, the
-network). A job polling that hasn't heard anything for
-CLOUDNATIVEGIS_CALLBACK_RECONCILE_AFTER is asked about once (reconcile) -
-from the Jobs list's requests, a bulk upload's coordinator, the periodic
-sweep (cng_lite.sweep_conversions) and the restart resume.
 """
 
 import hashlib
 import hmac
 import json
 import logging
-import threading
 import time
 from datetime import timedelta
 
@@ -46,6 +34,7 @@ from django.conf import settings
 from django.db import close_old_connections
 from django.utils import timezone
 
+from . import background
 from .models import CngLiteJob, CngLiteJobLog, CngLiteJobStatus
 
 logger = logging.getLogger(__name__)
@@ -188,14 +177,7 @@ def past_deadline(job_id):
 
 
 def reconcile(job, background=True):
-    """Ask CloudNativeGIS about `job` once, if it's polling and hasn't heard from it lately.
-
-    Claimed (its `updated_at` bumped) by this caller only, so it's asked
-    once per CLOUDNATIVEGIS_CALLBACK_RECONCILE_AFTER however many callers
-    notice. A no-op without callbacks: a thread polls it then. Carried on
-    in a thread of its own, or here with `background` off (see
-    cng_lite.sweep_conversions). True if it was this caller's to ask.
-    """
+    """Ask CloudNativeGIS about `job` once, if it's polling and hasn't heard from it lately."""
     if not enabled() or job.status != CngLiteJobStatus.POLLING:
         return False
     cutoff = timezone.now() - timedelta(seconds=settings.CLOUDNATIVEGIS_CALLBACK_RECONCILE_AFTER)
@@ -213,28 +195,18 @@ def reconcile(job, background=True):
 
 
 def after_cancel(job_id):
-    """Finish job `job_id`, cancelled while polling - with callbacks, nothing else will.
-
-    It ends CANCELLED (its on-demand server deleted) in a thread of its own;
-    CloudNativeGIS's own job runs on, its late callback ignored. Without
-    callbacks, the thread polling it notices the cancellation itself.
-    """
+    """Finish job `job_id`, cancelled while polling - with callbacks, nothing else will."""
     if enabled():
         _carry_on(job_id)
 
 
 def _carry_on(job_id):
-    threading.Thread(target=carry_on, args=(job_id,), daemon=True).start()
+    background.start(carry_on, job_id)
 
 
+@background.task
 def carry_on(job_id):
-    """Check job `job_id` on CloudNativeGIS once and, if it's over, finish it.
-
-    Done: verified and published; failed: failed. Still processing: left
-    polling, for the next callback (see CNGProcessingClient.wait).
-    Whoever moves it past POLLING first carries it on (CNGProcessingClient.poll):
-    a callback, a reconcile and a restart's resume never all publish it.
-    """
+    """Check job `job_id` on CloudNativeGIS once and, if it's over, finish it."""
     from .cng_lite import CNGProcessingClient  # noqa: PLC0415 - cng_lite imports this
 
     close_old_connections()

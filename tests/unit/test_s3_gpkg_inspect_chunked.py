@@ -16,8 +16,9 @@ import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework.test import APIClient
 
+from apps.s3 import background
 from apps.s3.cng_lite import STAGING_MESSAGE, resume_interrupted_conversions
-from apps.s3.models import CngLiteJob, CngLiteJobStatus, S3Connection
+from apps.s3.models import BackgroundTask, CngLiteJob, CngLiteJobStatus, S3Connection
 from apps.upload.models import UploadSession
 
 GPKG_MAGIC = b"SQLite format 3\x00"
@@ -301,3 +302,50 @@ def test_rejects_an_unknown_session(api, connection):
         format="json",
     )
     assert response.status_code == 404
+
+
+class Inline:
+    """threading.Thread, run there and then."""
+
+    def __init__(self, target, args=(), daemon=None):
+        self.target, self.args = target, args
+
+    def start(self):
+        self.target(*self.args)
+
+
+@pytest.mark.django_db
+def test_with_a_worker_the_staging_is_a_task_it_runs(settings, tmp_path, api, connection):
+    settings.UPLOAD_TEMP_DIR = str(tmp_path)
+    settings.CLOUDNATIVEGIS_URL = "http://cloudnativegis"
+    settings.CLOUDBENCH_BACKGROUND = "worker"
+    session_id = upload_in_chunks(api)
+    client, uploaded = staging_bucket()
+    with patch("apps.s3.pmtiles.get_s3_client", return_value=client):
+        response = api.post(
+            f"/api/s3/gpkg/inspect-complete/{connection.id}",
+            {"sessionId": session_id, "key": "castelo-branco.gpkg"},
+            format="json",
+        )
+    job = CngLiteJob.objects.get(pk=response.json()["jobId"])
+    session = UploadSession.objects.get(session_id=session_id)
+
+    task = BackgroundTask.objects.get()
+    assert task.name == "apps.s3.pmtiles._stage_and_inspect"
+    assert task.args == [str(job.id), session_id, session.upload_dir]
+    assert uploaded == {}
+
+    with (
+        patch("apps.s3.background.threading.Thread", Inline),
+        patch("apps.s3.background.close_old_connections"),
+        patch("apps.s3.pmtiles.get_s3_client", return_value=client),
+        patch("apps.s3.pmtiles.CNGProcessingClient.inspect") as inspect,
+        patch("apps.s3.pmtiles.close_old_connections"),
+        patch("apps.s3.cng_lite.close_old_connections"),
+    ):
+        assert background.run_waiting() == 1
+
+    assert uploaded["data"] == GPKG_BYTES
+    inspect.assert_called_once()
+    assert not BackgroundTask.objects.exists()
+    assert not Path(session.upload_dir).exists()

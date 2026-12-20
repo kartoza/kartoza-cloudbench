@@ -15,7 +15,9 @@ from django.conf import settings
 from django.core.files import File
 from django.db import close_old_connections
 
-from . import portolan
+from apps.upload.views import _assemble_file, _get_session
+
+from . import background, portolan
 from .client import get_s3_client
 from .cng_lite import (
     STAGING_MESSAGE,
@@ -266,7 +268,7 @@ def start_conversion(
                     ExtraArgs={"ContentType": content_type},
                 )
         job.save()
-        threading.Thread(target=run_conversion, args=(job.id,), daemon=True).start()
+        background.start(run_conversion, job.id)
     except Exception:
         shutil.rmtree(directory, ignore_errors=True)
         if job.pk:
@@ -387,12 +389,12 @@ def inspect_geopackage(
     # Keep `directory` around: run_conversion (started once layers are
     # confirmed) reuses it to write the downloaded result, and cleans it
     # up itself in its `finally` once the job finishes either way.
-    threading.Thread(target=inspect_cng_lite_job, args=(job.id,), daemon=True).start()
+    background.start(inspect_cng_lite_job, job.id)
     return job
 
 
 def inspect_chunked_geopackage(
-    assemble,
+    session_id,
     filename,
     size,
     key,
@@ -410,8 +412,8 @@ def inspect_chunked_geopackage(
 
     Like inspect_geopackage, but the job is saved first - INSPECTING, "Uploading
     the GeoPackage to the bucket" - and everything slow happens in a background
-    thread (see _stage_and_inspect): `assemble()` putting the chunks back
-    together (returns the file's path), checking it's a GeoPackage, streaming
+    thread (see _stage_and_inspect): putting the chunks of upload session
+    `session_id` back together, checking it's a GeoPackage, streaming
     it to S3, then inspecting it as inspect_geopackage does. So a large
     GeoPackage is a job from the moment its chunks are in: the upload dialog
     and the Jobs panel can follow it - after the browser was closed too, or
@@ -453,38 +455,56 @@ def inspect_chunked_geopackage(
     except Exception:
         shutil.rmtree(directory, ignore_errors=True)
         raise
-    threading.Thread(
-        target=_stage_and_inspect, args=(job.id, assemble, upload_dir), daemon=True
-    ).start()
+    background.start(_stage_and_inspect, job.id, str(session_id), upload_dir and str(upload_dir))
     return job
 
 
-def _stage_and_inspect(job_id, assemble, upload_dir):
+def _assemble_upload(session_id):
+    session = _get_session(session_id)
+    if session is None:
+        raise ValueError("The upload's chunks are gone.")
+    return _assemble_file(session)
+
+
+@background.task
+def _stage_and_inspect(job_id, session_id, upload_dir):
     """Put a chunked GeoPackage together, stage it in S3, then inspect it (see
     inspect_chunked_geopackage). A failure or cancellation while staging ends the job."""
     close_old_connections()
     try:
-        job = CngLiteJob.objects.get(pk=job_id)
-        client = CNGProcessingClient(job)
-        try:
-            _stage_geopackage(job, assemble)
-        except JobCancelled:
-            client.finish(CngLiteJobStatus.CANCELLED, message="Conversion cancelled")
-            return
-        except Exception as exc:
-            logger.exception("Staging GeoPackage %s failed", job_id)
-            client.finish(
-                CngLiteJobStatus.FAILED,
-                message="Couldn't upload the GeoPackage to the bucket",
-                error=str(exc),
-            )
-            return
-        finally:
-            if upload_dir:
-                shutil.rmtree(upload_dir, ignore_errors=True)
-        client.inspect()
+        with background.exclusive(job_id) as free:
+            if free:
+                _stage_and_inspect_job(job_id, session_id, upload_dir)
+            else:
+                logger.info("GeoPackage %s is already being staged", job_id)
     finally:
         close_old_connections()
+
+
+def _stage_and_inspect_job(job_id, session_id, upload_dir):
+    job = CngLiteJob.objects.filter(pk=job_id).first()
+    if job is None or job.status not in (CngLiteJobStatus.INSPECTING, CngLiteJobStatus.CANCELLING):
+        if upload_dir:
+            shutil.rmtree(upload_dir, ignore_errors=True)
+        return
+    client = CNGProcessingClient(job)
+    try:
+        _stage_geopackage(job, lambda: _assemble_upload(session_id))
+    except JobCancelled:
+        client.finish(CngLiteJobStatus.CANCELLED, message="Conversion cancelled")
+        return
+    except Exception as exc:
+        logger.exception("Staging GeoPackage %s failed", job_id)
+        client.finish(
+            CngLiteJobStatus.FAILED,
+            message="Couldn't upload the GeoPackage to the bucket",
+            error=str(exc),
+        )
+        return
+    finally:
+        if upload_dir:
+            shutil.rmtree(upload_dir, ignore_errors=True)
+    client.inspect()
 
 
 def _stage_geopackage(job, assemble):
@@ -551,7 +571,7 @@ def start_geopackage_conversion(job_id, user, layers):
         raise ValueError("Job not found, or conversion was already started.")
     job.layers = layers
     job.save(update_fields=["layers", "updated_at"])
-    threading.Thread(target=run_conversion, args=(job.id,), daemon=True).start()
+    background.start(run_conversion, job.id)
     return job
 
 
@@ -581,6 +601,7 @@ CONVERTER = Converter(
 )
 
 
+@background.task
 def run_conversion(job_id, create_collection=True):  # noqa: ARG001
     """`create_collection` is no longer used (layer groups come from the catalog;
     see layer_groups) - still accepted for the portolan_backfill command."""

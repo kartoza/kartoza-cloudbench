@@ -1,12 +1,11 @@
 """Convert TIFFs via CloudNativeGIS Lite and transfer the resulting COG to S3."""
 
 import shutil
-import threading
 from pathlib import PurePosixPath
 
 from django.conf import settings
 
-from . import portolan
+from . import background, portolan
 from .client import get_s3_client
 from .cng_lite import Converter, check_target, job_directory, source_object_key
 from .cng_lite import run_conversion as run_cng_lite_conversion
@@ -129,7 +128,7 @@ def start_conversion(
                     ExtraArgs={"ContentType": "image/tiff"},
                 )
         job.save()
-        threading.Thread(target=run_conversion, args=(job.id,), daemon=True).start()
+        background.start(run_conversion, job.id)
     except Exception:
         shutil.rmtree(directory, ignore_errors=True)
         if job.pk:
@@ -165,7 +164,7 @@ def start_geopackage_conversion(job_id, user, tables):
     # The staged source lives under the "pmtiles" job directory (from
     # inspect_geopackage); run_conversion creates its own "cog" one fresh.
     shutil.rmtree(job_directory("pmtiles", job.id), ignore_errors=True)
-    threading.Thread(target=run_conversion, args=(job.id,), daemon=True).start()
+    background.start(run_conversion, job.id)
     return job
 
 
@@ -185,5 +184,6 @@ CONVERTER = Converter(
 )
 
 
+@background.task
 def run_conversion(job_id):
     run_cng_lite_conversion(job_id)

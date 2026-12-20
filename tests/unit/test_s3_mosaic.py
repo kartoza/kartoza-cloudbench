@@ -95,7 +95,7 @@ def staging(settings, tmp_path):
     s3_client.generate_presigned_url.return_value = "http://minio:9000/bucket/staged.tif"
     with (
         patch("apps.s3.mosaic.get_s3_client", return_value=s3_client),
-        patch("apps.s3.mosaic.threading.Thread") as thread,
+        patch("apps.s3.background.threading.Thread") as thread,
         patch("apps.s3.mosaic.read_header", return_value=header()) as read,
     ):
         yield {"s3": s3_client, "thread": thread, "read": read, "tmp": tmp_path}
@@ -266,7 +266,7 @@ def _run(owner, settings, tmp_path, s3=None, merge_limit=None, replace=False, ta
     headers = [header(date="2021:05:01 00:00:00"), header()]
     with (
         patch("apps.s3.mosaic.get_s3_client", return_value=s3),
-        patch("apps.s3.mosaic.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
         patch("apps.s3.mosaic.read_header", side_effect=headers),
     ):
         job = mosaic.start_mosaic(

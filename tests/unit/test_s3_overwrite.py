@@ -109,7 +109,7 @@ def upload(api, connection, client, file, replace=False):
     with (
         patch("apps.s3.cog.get_s3_client", return_value=client),
         patch("apps.s3.views.get_s3_client", return_value=client),
-        patch("apps.s3.cog.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         data = {"file": file, "convert": "true", "targetFormat": "cog", "key": "maps/raster.tif"}
         if replace:

@@ -128,7 +128,7 @@ def test_upload_starts_cog_conversion(settings, tmp_path, owner, connection):
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
         patch("apps.s3.views.get_s3_client", get_client),
-        patch("apps.s3.cog.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}  # target folder is new
@@ -160,7 +160,7 @@ def test_upload_accepts_chosen_license(settings, tmp_path, owner, connection):
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
         patch("apps.s3.views.get_s3_client", get_client),
-        patch("apps.s3.cog.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}  # target folder is new
@@ -201,7 +201,7 @@ def test_upload_records_license_url(
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
         patch("apps.s3.views.get_s3_client", get_client),
-        patch("apps.s3.cog.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}  # target folder is new
@@ -271,7 +271,7 @@ def cog_job(settings, tmp_path, owner, connection):
     settings.CLOUDNATIVEGIS_URL = "http://cloudnativegis"
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
-        patch("apps.s3.cog.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}  # target folder is new
@@ -396,7 +396,7 @@ def test_geopackage_upload_streams_straight_to_s3(settings, tmp_path, owner, con
     settings.CLOUDNATIVEGIS_URL = "http://cloudnativegis"
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
-        patch("apps.s3.cog.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}
@@ -453,7 +453,7 @@ def test_start_geopackage_cog_conversion_reassigns_job_kind(
     raster_tables = job.inspection["rasterTables"]
     # The staging directory from inspect_geopackage (kind="pmtiles") exists...
     assert (Path(settings.UPLOAD_TEMP_DIR) / "pmtiles" / str(job.id)).exists()
-    with patch("apps.s3.cog.threading.Thread"):
+    with patch("apps.s3.background.threading.Thread"):
         started = start_geopackage_cog_conversion(
             job.id, owner, [table["name"] for table in raster_tables]
         )
@@ -477,7 +477,7 @@ def test_geopackage_convert_endpoint_routes_by_format(raster_gpkg_inspect_job, s
     raster_tables = job.inspection["rasterTables"]
     api = APIClient()
     api.force_authenticate(user=owner)
-    with patch("apps.s3.cog.threading.Thread"):
+    with patch("apps.s3.background.threading.Thread"):
         response = api.post(
             f"/api/s3/gpkg/convert/{job.id}",
             {"layers": [table["name"] for table in raster_tables], "format": "cog"},

@@ -96,9 +96,23 @@ Sweep (`cng_lite.sweep_conversions`): what the Jobs list does for its viewer's
 jobs (`reconcile`, `expire_stalled_job`, `expire_stalled_inspection`), for every
 active job gone quiet - so a lost callback or a dead thread still times out and
 deletes its on-demand server with nobody watching. `manage.py sweep_conversions
-[--every N]`, started by `entrypoint.sh` with gunicorn
-(`CLOUDNATIVEGIS_SWEEP_INTERVAL`, default 60, 0 = off), and the "Check on quiet
-conversions" button on the admin's job list.
+[--every N]`, run by the worker (inline: started by `entrypoint.sh` with
+gunicorn) (`CLOUDNATIVEGIS_SWEEP_INTERVAL`, default 60, 0 = off), and the
+"Check on quiet conversions" button on the admin's job list.
+
+Background work (`apps/s3/background.py`): every background thread for
+conversions, bulk coordinators, mosaics, GeoPackage staging/inspection and
+callbacks is started with `background.start(func, *args)`; `func` is marked
+`@background.task`, its args JSON-serialisable (ids, strings). With
+`CLOUDBENCH_BACKGROUND=inline` that's a thread of the web process; with
+`worker` it's a `BackgroundTask` row the worker container (`manage.py
+run_worker`, same image) claims and runs in a thread, deleting it after. The
+worker starts by dropping the tasks it had claimed, then resumes interrupted
+jobs as `resume_conversions` does (skipping those with a task still waiting),
+runs the sweep, and polls for tasks. Whatever loads a job/batch and runs it
+holds `background.exclusive(id)` first and checks it's still active, so a
+waiting task and the resume never run one job twice. Run one worker only.
+Tests patch `apps.s3.background.threading.Thread`.
 
 Timeouts on the on-demand server's start/delete are GeoHosting's job, not
 CloudBench's: CloudBench polls until GeoHosting says ready/failed/deleted.

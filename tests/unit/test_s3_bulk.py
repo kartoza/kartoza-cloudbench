@@ -79,7 +79,7 @@ def manual(s3):
     started on a slot.
     """
     thread = Mock()
-    with patch("apps.s3.bulk.threading", SimpleNamespace(Thread=thread)):
+    with patch("apps.s3.background.threading", SimpleNamespace(Thread=thread)):
         yield thread
 
 
@@ -1102,14 +1102,14 @@ def test_restart_gets_a_batch_stuck_deleting_servers_moving_again(
 def test_run_batch_carries_a_batch_to_its_end(owner, connection, s3):
     names = [f"layer-{i}.zip" for i in range(4)]
     seed(s3, names)
-    with patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Mock())):
+    with patch("apps.s3.background.threading", SimpleNamespace(Thread=Mock())):
         batch = start(owner, connection, names, concurrency=2)
 
     def convert(job_id):
         CngLiteJob.objects.filter(pk=job_id).update(status=Status.COMPLETED)
 
     with (
-        patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Sync)),
+        patch("apps.s3.background.threading", SimpleNamespace(Thread=Sync)),
         patch("apps.s3.bulk.run_conversion", side_effect=convert) as run,
     ):
         bulk.run_batch(batch.pk)
@@ -1123,7 +1123,7 @@ def test_run_batch_carries_a_batch_to_its_end(owner, connection, s3):
 def test_a_restart_resumes_the_batch(owner, connection, s3):
     names = ["a.zip", "b.zip", "c.zip"]
     seed(s3, names)
-    with patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Mock())):
+    with patch("apps.s3.background.threading", SimpleNamespace(Thread=Mock())):
         batch = start(owner, connection, names, concurrency=1)
         bulk.step_batch(batch.pk)  # a.zip running when the process stopped
 
@@ -1133,7 +1133,7 @@ def test_a_restart_resumes_the_batch(owner, connection, s3):
     # resume_interrupted_conversions finishes the running job; the batch carries on.
     convert(batch.jobs.get(source_name="a.zip").pk)
     with (
-        patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Sync)),
+        patch("apps.s3.background.threading", SimpleNamespace(Thread=Sync)),
         patch("apps.s3.bulk.run_conversion", side_effect=convert) as run,
     ):
         assert bulk.resume_batches() == 1
@@ -1232,7 +1232,7 @@ def test_each_kind_runs_through_the_pipeline(
     client, submitted = converting_cng(s3, endpoint, results)
 
     with (
-        patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Sync)),
+        patch("apps.s3.background.threading", SimpleNamespace(Thread=Sync)),
         patch("apps.s3.models.cng_lite_job.httpx.get", return_value=httpx.Response(200)),
         patch("apps.s3.cng_lite.httpx.Client", return_value=client),
         patch("apps.s3.cng_lite.time.sleep"),
@@ -1409,7 +1409,7 @@ def run_cross_bucket(owner, connection, other, name, endpoint, results):
     s3 = bulk.get_s3_client(str(connection.id), owner)
     client, submitted = converting_cng(s3, endpoint, results)
     with (
-        patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Sync)),
+        patch("apps.s3.background.threading", SimpleNamespace(Thread=Sync)),
         patch("apps.s3.models.cng_lite_job.httpx.get", return_value=httpx.Response(200)),
         patch("apps.s3.cng_lite.httpx.Client", return_value=client),
         patch("apps.s3.cng_lite.time.sleep"),
@@ -2016,7 +2016,7 @@ def test_a_restart_carries_on_with_the_servers_it_had(owner, connection, s3, man
         CngLiteJob.objects.filter(pk=job_id).update(status=Status.COMPLETED)
 
     with (
-        patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Sync)),
+        patch("apps.s3.background.threading", SimpleNamespace(Thread=Sync)),
         patch("apps.s3.bulk.run_conversion", side_effect=convert),
         # Between its passes GeoHosting finishes deleting the servers.
         patch("apps.s3.bulk.time.sleep", side_effect=lambda *_: geohosting.finish_deleting()),

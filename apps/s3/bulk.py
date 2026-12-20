@@ -1,28 +1,9 @@
-"""Bulk upload: convert every layer in a bucket folder, N at a time.
-
-The user has already put the layers in a folder of the bucket. `preview`
-reads the folder and says what each file would become; `start_batch` makes a
-CngLiteJob per chosen layer (QUEUED) and a coordinator, `run_batch`, starts
-them as slots free up: at most `concurrency` run at once. Each job then runs
-as any upload's does (CNGProcessingClient) - bulk only decides when, and from
-which file.
-
-A GeoPackage's original is never handed to the pipeline, which moves it
-into its layer group once converted (_publish_source): it is copied to the
-job's own staging key first - within S3, nothing downloaded - so what gets
-moved is CloudBench's own disposable copy, not the user's file. Nothing
-else the pipeline converts is ever moved or deleted, so it converts where
-it already is, handing CloudNativeGIS a URL straight to it - as does a
-GeoPackage in another bucket than the layers go to (see start_batch):
-either way, nothing of CloudBench's own is left behind in the source
-folder.
-"""
+"""Bulk upload: convert every layer in a bucket folder, N at a time."""
 
 import contextlib
 import logging
 import re
 import shutil
-import threading
 import time
 from datetime import timedelta
 from pathlib import PurePosixPath
@@ -31,7 +12,7 @@ from django.conf import settings
 from django.db import close_old_connections
 from django.utils import timezone
 
-from . import bulk_servers, bulk_vrt, cng_callback, cog, copc, pmtiles, portolan
+from . import background, bulk_servers, bulk_vrt, cng_callback, cog, copc, pmtiles, portolan
 from .client import get_s3_client
 from .cng_lite import (
     TargetExists,
@@ -76,13 +57,7 @@ _OUTPUT_KEY = {
 
 
 def classify(key):
-    """What a file in a folder becomes: (job kind, None), or (None, why it's left alone).
-
-    By name: a shapefile `.zip`, GeoPackage, GeoJSON, FlatGeobuf or KML/KMZ
-    becomes PMTiles + GeoParquet (kind "pmtiles"), a GeoTIFF a COG ("cog"),
-    a LAS/LAZ a COPC ("copc"). What CloudBench itself wrote - outputs, a
-    conversion's staged source - and anything else is left alone.
-    """
+    """What a file in a folder becomes: (job kind, None), or (None, why it's left alone)."""
     if _STAGED_SOURCE.search(key):
         return None, STAGED_REASON
     name = PurePosixPath(key).name
@@ -160,11 +135,6 @@ def job_key(key, mode="beside", destination_prefix=""):
 def _list_files(s3_client, prefix, recursive, start_after=""):
     """The files in `prefix` ((key, size)), whether there were more than the limit, and
     the published folders among them (those holding a catalog.json or collection.json).
-
-    Only those directly in it unless `recursive`, and only those after key
-    `start_after`: a folder of more than the limit is converted a page at a
-    time. Refuses a folder that is itself a Portolan catalog or layer: its
-    files are CloudBench's outputs.
     """
     limit = max_files()
     files = []
@@ -198,13 +168,7 @@ def _list_files(s3_client, prefix, recursive, start_after=""):
 
 
 def list_folders(user, connection_id, prefix=""):
-    """The subfolders of `prefix` that may hold source files: [{prefix, name}].
-
-    Leaves out what CloudBench wrote - published layers and layer groups (the
-    root catalog's children) and the `sources/` folders that keep a
-    conversion's staged originals - so the folder picker never leads to a
-    folder preview refuses. "" is the bucket's top level.
-    """
+    """The subfolders of `prefix` that may hold source files: [{prefix, name}]."""
     prefix = _clean_prefix(prefix)
     s3_client = get_s3_client(connection_id, user)
     hidden = portolan.published_folders(s3_client)
@@ -242,16 +206,7 @@ def _child_folders(s3_client, parent):
 def _entries(
     source_client, destination_client, prefix, mode, destination_prefix, recursive, start_after=""
 ):
-    """The folder's files, each as {key, name, size, kind, exists, target, skipReason}.
-
-    The folder is read from `source_client`'s bucket; the layers go to
-    `destination_client`'s (the same one unless the batch crosses buckets).
-    `target` is the layer folder a file would publish into, and `exists`
-    whether that already holds data - found with one listing of each folder
-    the layers go into, not a request per layer. Two files that would publish
-    into the same folder (roads.zip and roads.geojson) can't both: the second
-    is left alone.
-    """
+    """The folder's files, each as {key, name, size, kind, exists, target, skipReason}."""
     files, truncated, published = _list_files(source_client, prefix, recursive, start_after)
     claimed = {}
     entries = []
@@ -378,34 +333,6 @@ def start_batch(
     them, as `server_type_id` (required), each running one layer at a time,
     and deletes them once they're not needed unless `auto_destroy` is off (see
     apps.s3.bulk_servers).
-
-    The layers go to `connection_id`'s bucket; the folder is in the same one,
-    or in `source_connection_id`'s - each file is then converted where it is,
-    and only read. `destination` says where in the bucket the layers go:
-    "beside" each file (the same path), its "root" (where other uploads'
-    layers are) or "folder" `destination_prefix`.
-    The folder is read again - from after `start_after`, as the preview the
-    files were chosen from - so what runs is what's in the bucket now.
-    Every layer becomes a QUEUED job; a layer whose folder exists is
-    skipped, replaced or - `stop` - fails when its turn comes, per
-    `on_exists`. `create_3857` (default on) also produces each GeoTIFF's
-    EPSG:3857 reprojection, needed to view it in Map Explorer; off saves
-    conversion time for tifs that don't need that there. `max_z_error`
-    stores floating-point GeoTIFFs with LERC, each value within it of the
-    original (smaller, no longer exact); None keeps them lossless. `create_vrt` also
-    publishes, once they are done, a VRT collection `vrt_name` of the
-    GeoTIFFs that were converted (see apps.s3.bulk_vrt).
-    Raises ValueError for what can't be started: CloudNativeGIS
-    not configured, no server type picked on demand, a bad N or
-    policy, a file that isn't in the folder or isn't a layer, nothing
-    chosen, or a batch of this user's already running. 2+ GeoTIFFs chosen
-    for one "folder" destination become one dataset, not one collection
-    each (see CngLiteBatch.raster_dataset); "root" becomes "folder" too,
-    into an automatically named one, since the bucket's top level itself
-    can't hold a dataset's shared files for more than one batch.
-    `create_vrt` is then ignored, the dataset's own VRT replacing it. A
-    folder that holds a dataset already (an earlier page of the same folder)
-    takes even one GeoTIFF into it: the dataset grows.
     """
     if not CngLiteJob.is_valid():
         raise ValueError("CloudNativeGIS is not configured.")
@@ -529,19 +456,24 @@ def start_batch(
 
 
 def _start_coordinator(batch_id):
-    threading.Thread(target=run_batch, args=(batch_id,), daemon=True).start()
+    background.start(run_batch, batch_id)
 
 
+@background.task
 def run_batch(batch_id):
     """Run a batch to its end: start its jobs as slots free up, until none is left.
-
-    One per batch, in a thread of the process that started it (or the
-    resume_conversions command, for one a restart interrupted). Idempotent
-    over the jobs' statuses, so it can be run again to carry a batch on.
 
     A failing step is logged and retried next poll.
     """
     close_old_connections()
+    with background.exclusive(batch_id) as free:
+        if free:
+            _run_batch(batch_id)
+        else:
+            logger.info("Bulk upload %s is already running", batch_id)
+
+
+def _run_batch(batch_id):
     try:
         while True:
             try:
@@ -560,9 +492,7 @@ def step_batch(batch_id):
 
     Cancelling: the waiting jobs are cancelled and the running ones asked to
     stop. Otherwise - unless "stop" has been hit by a failure - waiting
-    jobs are started on the free slots (on demand, the free servers: see
-    apps.s3.bulk_servers). It ends once nothing waits or runs - and, on
-    demand, once the servers the batch started are deleted.
+    jobs are started on the free slots.
     """
     batch = CngLiteBatch.objects.filter(pk=batch_id).first()
     if batch is None or not batch.is_active:
@@ -613,8 +543,7 @@ def _start_on_servers(batch, queued, running):
 
     N servers at most, each running one layer: as many as there are layers
     waiting or running. With none waiting, the servers not running one are
-    deleted - nothing needs them. If no server can be had (too many failed to
-    start, and none is running), the waiting layers fail.
+    deleted - nothing needs them.
     """
     if not queued:
         bulk_servers.release_idle(batch)
@@ -695,14 +624,7 @@ def _publish_raster_dataset(batch):
 
 
 def rebuild_vrt(batch, force=False):
-    """Build a batch's raster dataset or VRT again, in the background.
-
-    For one whose build failed or went without its low-resolution overview:
-    the same build the batch ran once its layers were done, from what the
-    bucket holds now. Raises ValueError if it has neither, its layers are
-    still converting, or it is being built - unless `force`, for a build
-    that died with its server.
-    """
+    """Build a batch's raster dataset or VRT again, in the background."""
     field = "raster_dataset" if batch.raster_dataset else "vrt" if batch.create_vrt else None
     if field is None:
         raise ValueError("It has no raster dataset or VRT.")
@@ -713,9 +635,10 @@ def rebuild_vrt(batch, force=False):
     CngLiteBatch.objects.filter(pk=batch.pk).update(
         **{field: {"state": bulk_vrt.PENDING}}, updated_at=timezone.now()
     )
-    threading.Thread(target=_rebuild, args=(batch.pk,), daemon=True).start()
+    background.start(_rebuild, batch.pk)
 
 
+@background.task
 def _rebuild(batch_id):
     close_old_connections()
     try:
@@ -749,20 +672,7 @@ def _stop(job):
 
 
 def _start_job(job):
-    """Give a queued job its slot: stage its source if it needs one, and run it in a thread of its own.
-
-    A GeoPackage's original is copied to the job's own staging key, since
-    the pipeline moves it into its layer group once converted (see
-    _publish_source) - it must be its own disposable copy, not the user's
-    original. Nothing else the pipeline converts is ever moved or deleted,
-    so a plain file (shapefile, GeoTIFF, LAS/LAZ) converts where it already
-    is instead, leaving no "sources/" copy behind - the same as one in
-    another bucket than the layers go to, which is never copied either way
-    (see CngLiteJob.source_in_place). Either way the key is set up front. A
-    layer that already exists fails the job unless it replaces it (the
-    batch's "stop" policy; see start_batch). Anything that stops it
-    starting fails the job, not the batch.
-    """
+    """Give a queued job its slot: stage its source if it needs one, and run it in a thread of its own."""
     batch = job.batch
     try:
         if not job.connection_id:
@@ -790,7 +700,7 @@ def _start_job(job):
             message="Waiting to upload to CloudNativeGIS",
             updated_at=timezone.now(),
         )
-        threading.Thread(target=run_conversion, args=(job.id,), daemon=True).start()
+        background.start(run_conversion, job.id)
 
 
 def _fail(job, error):
@@ -895,25 +805,7 @@ def retry_failed(batch):
 
 
 def _finish_stuck_cancelling(batch):
-    """Finish cancelling a batch nothing is driving any more, as CngLiteJobStatus.CANCELLED.
-
-    Its coordinator calls _stop (cancel_job) on every running job once the
-    batch is CANCELLING - but if it died before it got to one (the same
-    silent death this is all for), that job is left active, never even
-    asked to stop. So first, any of its jobs still cancellable (not
-    publishing or otherwise genuinely unstoppable) that isn't CANCELLING
-    yet is asked now, exactly as the coordinator would have. What's left -
-    the same ones a restart would already finish this way (see
-    resume_interrupted_conversions) - is finished as CANCELLED, but only
-    once CANCELLING and gone untouched for CLOUDNATIVEGIS_BULK_CANCEL_STUCK_AFTER:
-    a healthy cancel usually resolves within a poll or two on its own
-    (asking just now counts as touching it, so it gets that long to), and
-    racing whatever might still be finishing it - two different threads
-    both call finish_job on the same job, one of them about to requeue it -
-    is worse than waiting. Raises ValueError if any job is still active in
-    some other, genuinely unstoppable way (e.g. publishing): that isn't
-    this function's to resolve.
-    """
+    """Finish cancelling a batch nothing is driving any more, as CngLiteJobStatus.CANCELLED."""
     for job in batch.jobs.filter(status__in=CANCELLABLE_CNG_LITE_JOB_STATUSES):
         _stop(job)
     jobs = list(batch.jobs.filter(status__in=ACTIVE_CNG_LITE_JOB_STATUSES))
@@ -939,17 +831,6 @@ def _finish_stuck_cancelling(batch):
 def restart_batch(batch):
     """Finish cancelling a batch if nothing is still doing that, queue its unfinished
     layers again, and start running it.
-
-    A batch stuck at `cancelling` - nothing left to drive it, e.g. after a
-    restart - is finished first (see _finish_stuck_cancelling); once
-    cancelled, its layers are either done or cancelled, none still running,
-    so there is nothing left for a stray thread to race. On demand, that can
-    still leave it cancelling - its servers take GeoHosting a while to
-    delete - in which case this only gets that moving again (the coordinator
-    wasn't running it any more either); restarting the layers themselves
-    waits for a later call, once it is actually done. Raises ValueError if
-    the batch isn't cancelled or cancelling, a layer is still genuinely
-    running, or every layer was already done (nothing to restart).
     """
     if batch.status == CngLiteBatch.Status.CANCELLING:
         _finish_stuck_cancelling(batch)
@@ -971,12 +852,7 @@ def restart_batch(batch):
 
 
 def resume_batches():
-    """Run every batch a restart left unfinished, to its end; returns how many.
-
-    For when nothing else is running conversions (see the resume_conversions
-    command): the jobs a batch had running are resumed first, by
-    resume_interrupted_conversions, so what is left is its queued jobs.
-    """
+    """Run every batch a restart left unfinished, to its end; returns how many."""
     batches = list(
         CngLiteBatch.objects.filter(status__in=CngLiteBatch.ACTIVE).order_by("created_at")
     )

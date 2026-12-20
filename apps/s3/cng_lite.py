@@ -27,7 +27,7 @@ from django.utils import timezone
 
 from apps.core.retry import retry_if_locked, retry_transient_request
 
-from . import cng_callback, direct_upload, portolan, portolan_mosaic
+from . import background, cng_callback, direct_upload, portolan, portolan_mosaic
 from .client import get_s3_client
 from .geopackage import is_geopackage
 from .models import (
@@ -336,7 +336,7 @@ def expire_stalled_job(job, background=True):
     shutil.rmtree(job_directory(job.kind, job.pk), ignore_errors=True)
     job.refresh_from_db()
     if job.deprovisions and background:
-        threading.Thread(target=_end_stalled_job_in_background, args=(job.id,), daemon=True).start()
+        background.start(_end_stalled_job_in_background, job.id)
     else:
         _end_stalled_job(job)
     return True
@@ -356,6 +356,7 @@ def _end_stalled_job(job):
         )
 
 
+@background.task
 def _end_stalled_job_in_background(job_id):
     close_old_connections()
     try:
@@ -1304,15 +1305,29 @@ class CNGProcessingClient:
         shutil.rmtree(self.directory, ignore_errors=True)
 
 
+def _awaiting_inspection(job):
+    return job.status == CngLiteJobStatus.INSPECTING or (
+        job.status == CngLiteJobStatus.PENDING and job.inspection is None and job.layers is None
+    )
+
+
+@background.task
 def inspect_conversion(job_id):
-    """Read GeoPackage job `job_id`'s contents (see CNGProcessingClient.inspect)."""
+    """Read GeoPackage job `job_id`'s contents (see CNGProcessingClient.inspect), unless
+    that's done or running here."""
     close_old_connections()
-    try:
-        job = CngLiteJob.objects.get(pk=job_id)
-    except CngLiteJob.DoesNotExist:
-        logger.warning("CloudNativeGIS inspection %s no longer exists", job_id)
-        return
-    CNGProcessingClient(job).inspect()
+    with background.exclusive(job_id) as free:
+        if not free:
+            logger.info("CloudNativeGIS inspection %s is already running", job_id)
+            return
+        job = CngLiteJob.objects.filter(pk=job_id).first()
+        if job is None:
+            logger.warning("CloudNativeGIS inspection %s no longer exists", job_id)
+            return
+        if not _awaiting_inspection(job):
+            logger.info("CloudNativeGIS inspection %s is already done", job_id)
+            return
+        CNGProcessingClient(job).inspect()
 
 
 def cancel_inspection(job):
@@ -1381,15 +1396,12 @@ def _finish_idle_inspection(job, outcome, message):
     they've claimed it.
     """
     if job.deprovisions:
-        threading.Thread(
-            target=_finish_idle_inspection_in_background,
-            args=(job.id, outcome, message),
-            daemon=True,
-        ).start()
+        background.start(_finish_idle_inspection_in_background, job.id, outcome, message)
     else:
         finish_job(job, outcome, message=message)
 
 
+@background.task
 def _finish_idle_inspection_in_background(job_id, outcome, message):
     close_old_connections()
     try:
@@ -1401,15 +1413,22 @@ def _finish_idle_inspection_in_background(job_id, outcome, message):
         close_old_connections()
 
 
+@background.task
 def run_conversion(job_id):
-    """Run conversion job `job_id` (see CNGProcessingClient)."""
+    """Run conversion job `job_id` (see CNGProcessingClient), unless it's over or running here."""
     close_old_connections()
-    try:
-        job = CngLiteJob.objects.get(pk=job_id)
-    except CngLiteJob.DoesNotExist:
-        logger.warning("CloudNativeGIS conversion %s no longer exists", job_id)
-        return
-    CNGProcessingClient(job).run()
+    with background.exclusive(job_id) as free:
+        if not free:
+            logger.info("CloudNativeGIS conversion %s is already running", job_id)
+            return
+        job = CngLiteJob.objects.filter(pk=job_id).first()
+        if job is None:
+            logger.warning("CloudNativeGIS conversion %s no longer exists", job_id)
+            return
+        if job.status not in ACTIVE_CNG_LITE_JOB_STATUSES:
+            logger.info("CloudNativeGIS conversion %s is already %s", job_id, job.status)
+            return
+        CNGProcessingClient(job).run()
 
 
 def _is_resumable(job):
@@ -1421,7 +1440,7 @@ def _is_resumable(job):
     return True
 
 
-def resume_interrupted_conversions():
+def resume_interrupted_conversions(skip=()):
     """Run every conversion a restart left unfinished, oldest first; returns how many.
 
     Only for when nothing else is running conversions - e.g. at startup,
@@ -1433,60 +1452,65 @@ def resume_interrupted_conversions():
     another runs after it, from wherever that one moved their source to. A
     kind that can't be resumed (a mosaic) is failed instead. A job left
     deprovisioning, any kind, has its server deleted and ends as it was
-    going to.
+    going to. A job whose id is in `skip` is left alone.
     """
     jobs = list(
         CngLiteJob.objects.filter(status__in=ACTIVE_CNG_LITE_JOB_STATUSES)
         .exclude(AWAITING_LAYER_SELECTION)
         .order_by("created_at")
     )
+    skip = {str(job_id) for job_id in skip}
     for job in jobs:
-        if job.status == CngLiteJobStatus.INSPECTING and job.message.startswith(STAGING_MESSAGE):
-            # Its chunks were being put together and sent to S3 by a thread
-            # the restart killed (see pmtiles.inspect_chunked_geopackage):
-            # there's nothing staged to inspect.
-            logger.info("Failing %s %s: interrupted while staging", job.kind, job.id)
-            finish_job(
-                job,
-                CngLiteJobStatus.FAILED,
-                message="Upload interrupted",
-                error="CloudBench restarted while the GeoPackage was being uploaded to the "
-                "bucket. Please upload it again.",
-            )
+        if str(job.pk) in skip:
             continue
-        if job.status == CngLiteJobStatus.INSPECTING:
-            logger.info("Resuming inspecting %s %s", job.kind, job.id)
-            CNGProcessingClient(job).inspect()
-            continue
-        if job.status == CngLiteJobStatus.DEPROVISIONING:
-            # Finished - a mosaic too - but its server is still to be deleted.
-            logger.info("Resuming deleting the server of %s %s", job.kind, job.id)
-            finish_job(job, job.outcome or CngLiteJobStatus.FAILED)
-            continue
-        if job.status == CngLiteJobStatus.CANCELLING:
-            # Cancelled - a mosaic too - but not stopped before the restart.
-            logger.info("Finishing cancelling %s %s", job.kind, job.id)
-            shutil.rmtree(job_directory(job.kind, job.id), ignore_errors=True)
-            finish_job(job, CngLiteJobStatus.CANCELLED, message="Conversion cancelled")
-            continue
-        if not _is_resumable(job):
-            # A mosaic runs in one go (see apps.s3.mosaic.run_mosaic): its
-            # tiles were staged only locally, so it can't pick up again.
-            logger.info("Can't resume %s %s; failing it", job.kind, job.id)
-            shutil.rmtree(job_directory(job.kind, job.id), ignore_errors=True)
-            finish_job(
-                job,
-                CngLiteJobStatus.FAILED,
-                message="CloudNativeGIS conversion interrupted",
-                error="The conversion was interrupted by a restart. Please retry the upload.",
-            )
-            continue
-        logger.info("Resuming CloudNativeGIS conversion %s (%s)", job.id, job.status)
-        if job.depends_on_id and job.status == CngLiteJobStatus.PENDING:
-            # Created after the job it depends on, so that one has run by now.
-            dependency = CngLiteJob.objects.filter(pk=job.depends_on_id).first()
-            if dependency is not None:
-                job.source_key = dependency.source_key
-                job.save(update_fields=["source_key", "updated_at"])
-        CNGProcessingClient(job).run()
+        with background.exclusive(job.pk) as free:
+            if not free:
+                logger.info("%s %s is already running", job.kind, job.id)
+                continue
+            job.refresh_from_db()
+            if job.status in ACTIVE_CNG_LITE_JOB_STATUSES and not is_awaiting_layer_selection(job):
+                _resume(job)
     return len(jobs)
+
+
+def _resume(job):
+    if job.status == CngLiteJobStatus.INSPECTING and job.message.startswith(STAGING_MESSAGE):
+        logger.info("Failing %s %s: interrupted while staging", job.kind, job.id)
+        finish_job(
+            job,
+            CngLiteJobStatus.FAILED,
+            message="Upload interrupted",
+            error="CloudBench restarted while the GeoPackage was being uploaded to the "
+            "bucket. Please upload it again.",
+        )
+        return
+    if job.status == CngLiteJobStatus.INSPECTING:
+        logger.info("Resuming inspecting %s %s", job.kind, job.id)
+        CNGProcessingClient(job).inspect()
+        return
+    if job.status == CngLiteJobStatus.DEPROVISIONING:
+        logger.info("Resuming deleting the server of %s %s", job.kind, job.id)
+        finish_job(job, job.outcome or CngLiteJobStatus.FAILED)
+        return
+    if job.status == CngLiteJobStatus.CANCELLING:
+        logger.info("Finishing cancelling %s %s", job.kind, job.id)
+        shutil.rmtree(job_directory(job.kind, job.id), ignore_errors=True)
+        finish_job(job, CngLiteJobStatus.CANCELLED, message="Conversion cancelled")
+        return
+    if not _is_resumable(job):
+        logger.info("Can't resume %s %s; failing it", job.kind, job.id)
+        shutil.rmtree(job_directory(job.kind, job.id), ignore_errors=True)
+        finish_job(
+            job,
+            CngLiteJobStatus.FAILED,
+            message="CloudNativeGIS conversion interrupted",
+            error="The conversion was interrupted by a restart. Please retry the upload.",
+        )
+        return
+    logger.info("Resuming CloudNativeGIS conversion %s (%s)", job.id, job.status)
+    if job.depends_on_id and job.status == CngLiteJobStatus.PENDING:
+        dependency = CngLiteJob.objects.filter(pk=job.depends_on_id).first()
+        if dependency is not None:
+            job.source_key = dependency.source_key
+            job.save(update_fields=["source_key", "updated_at"])
+    CNGProcessingClient(job).run()

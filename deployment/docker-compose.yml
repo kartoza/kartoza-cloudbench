@@ -7,9 +7,13 @@ services:
   django:
     image: ghcr.io/kartoza/kartoza-cloudbench:${CLOUDBENCH_TAG:-latest}
     env_file: .env
-    environment:
+    environment: &cloudbench-environment
       CLOUDNATIVEGIS_URL: ${CLOUDNATIVEGIS_URL:-http://cloudnativegis-processing:8000}
       CLOUDNATIVEGIS_API_TOKEN: ${CLOUDNATIVEGIS_API_TOKEN:-}
+      CLOUDBENCH_BACKGROUND: ${CLOUDBENCH_BACKGROUND:-worker}
+      # On the volume both containers share: staged uploads, conversions'
+      # working folders and the catalog lock.
+      CLOUDBENCH_CACHE_DIR: ${CLOUDBENCH_DATA_FOLDER:-/home/web/cloudbench_data}/cache
     depends_on:
       - cloudnativegis-processing
     volumes:
@@ -23,6 +27,23 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
+
+  worker:
+    image: ghcr.io/kartoza/kartoza-cloudbench:${CLOUDBENCH_TAG:-latest}
+    env_file: .env
+    environment: *cloudbench-environment
+    command: ["python", "manage.py", "run_worker", "--heartbeat", "/tmp/cloudbench-worker"]
+    depends_on:
+      - django
+    volumes:
+      - cloudbench-folder:${CLOUDBENCH_DATA_FOLDER:-/home/web/cloudbench_data}
+    restart: on-failure
+    healthcheck:
+      test: ["CMD-SHELL", "find /tmp/cloudbench-worker -mmin -1 | grep -q ."]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
 
   cloudnativegis-processing:
     image: ghcr.io/kartoza/cloudnativegis-processing:${CLOUDNATIVEGIS_PROCESSING_TAG:-0.0.5}
