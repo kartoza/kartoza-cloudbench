@@ -25,7 +25,7 @@ class Inline:
 @pytest.fixture(autouse=True)
 def inline():
     with (
-        patch("apps.s3.bulk.threading.Thread", Inline),
+        patch("apps.s3.background.threading.Thread", Inline),
         patch("apps.s3.bulk.close_old_connections"),
     ):
         yield

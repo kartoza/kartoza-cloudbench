@@ -38,7 +38,7 @@ from rest_framework.views import APIView
 from apps.core.geohosting import GeoHostingClient, GeoHostingError
 from apps.core.sso_auth import QueryTokenAuthentication, SignedSSOTokenAuthentication
 from apps.upload.models import UploadSession
-from apps.upload.views import _assemble_file, _get_session
+from apps.upload.views import _get_session
 
 from . import cng_callback, layer_groups, portolan, portolan_verify
 from .client import S3Client, S3ClientManager, get_s3_client
@@ -1624,7 +1624,7 @@ class S3GeoPackageInspectCompleteView(APIView):
         upload_dir = Path(session.upload_dir)
         try:
             job = inspect_chunked_geopackage(
-                lambda: _assemble_file(session),
+                session.session_id,
                 session.filename,
                 session.file_size,
                 key,

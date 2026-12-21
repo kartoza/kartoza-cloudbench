@@ -32,7 +32,7 @@ the URL won't respond immediately — wait for `READY` in `make logs`, or for
 
 | File | Purpose |
 |------|---------|
-| `docker-compose.yml` | Base stack — `django` (Gunicorn) and `cloudnativegis-processing`, no source mounts |
+| `docker-compose.yml` | Base stack — `django` (Gunicorn), `worker` (background work) and `cloudnativegis-processing`, no source mounts |
 | `docker-compose.override.yml` | Your local dev override (gitignored). Copy `docker-compose.override.template.yml` to create it |
 | `docker-compose.override.template.yml` | Tracked template for the dev override — source mounts, `django` built from the `prod` Dockerfile target, plus `vite`/`dev` services for the frontend dev server and PyCharm remote debugging (profile `dev`) |
 | `docker-compose.override.devcontainer.yml` | Used only by `.devcontainer/devcontainer.json`, not combined with the file above — see the root README's Dev Container section |
@@ -40,7 +40,7 @@ the URL won't respond immediately — wait for `READY` in `make logs`, or for
 | `docker/Dockerfile` | `prod` target: Python/Gunicorn, builds the Vite/React frontend in-place |
 | `docker/Dockerfile-vscode` | Devcontainer image, layered on top of an already-built `prod` image |
 | `docker/Dockerfile-dev` | SSH-accessible image for a PyCharm remote interpreter, also layered on `prod` |
-| `docker/entrypoint.sh` | Runs migrations, `collectstatic`, and creates the admin superuser on container start |
+| `docker/entrypoint.sh` | Runs migrations, `collectstatic`, and creates the admin superuser on container start; for the worker, only waits for the migrations |
 | `image-index.yml` | Image build metadata |
 
 Django serves everything directly — static files via WhiteNoise
@@ -51,6 +51,7 @@ this stack.
 ## Services (dev mode — `make up`)
 
 - **django** — `http://localhost:${HTTP_PORT:-8000}`, source-mounted, autoreload
+- **worker** — runs conversions, bulk uploads and the other background work for `django` (see [Background work](#background-work)), source-mounted; restart it (`docker compose restart worker`) to pick up code changes
 - **cloudnativegis-processing** — PMTiles/GeoParquet/COG conversion service, internal only (no published port), reached by `django`/`dev` at `http://cloudnativegis-processing:8000`
 - **vite** *(opt-in, `make dev`)* — `http://localhost:5173`, frontend dev server (`npm install && npm run dev`), proxies `/api` to `dev`
 - **dev** *(opt-in, `make dev`)* — SSH on `:8091`, manually-run Django dev server on `:8090` — see PyCharm remote interpreter setup. `make dev` also starts `cloudnativegis-processing`
@@ -72,6 +73,7 @@ Run from inside `deployment/`:
 | `make down` | Stop everything |
 | `make logs` | Follow logs from all services |
 | `make logs-vite` | Follow logs from the `vite` service only |
+| `make logs-worker` | Follow logs from the `worker` service only |
 | `make shell` | Open a Django shell inside the `django` container |
 | `make shell-vite` | Open a shell inside the `vite` container |
 | `make migrate` | Run migrations inside the `django` container |
@@ -118,9 +120,7 @@ Settings in `.env`:
   scope, which is all its API needs (no staff user behind it). Used only with
   `CLOUDNATIVEGIS_ON_DEMAND`.
 
-Conversions run in the web server's threads, so a restart cuts short any in
-progress. The container's entrypoint carries them on in the background
-(`python manage.py resume_conversions`) before starting the server.
+Conversions run in the `worker` container (see [Background work](#background-work)).
 
 To check it's reachable from Django:
 
@@ -132,3 +132,29 @@ Run `python manage.py migrate` in the Cloudbench backend after updating to
 create the PMTiles conversion-job table (the normal container entrypoint also
 runs migrations). Keep Cloudbench running during conversions — restarting its
 server interrupts in-flight background jobs.
+
+## Background work
+
+Conversions, bulk uploads, mosaics, GeoPackage staging and the checks on
+quiet conversions run in the `worker` service: the same image as `django`,
+started with `python manage.py run_worker`. The web server hands it the work
+through the database (`apps.s3.background`), so recycling or restarting
+Gunicorn no longer cuts any of it short. When the worker itself restarts, it
+carries on every job from the step its status says it got to.
+
+- `CLOUDBENCH_BACKGROUND` — `worker` (the default in `docker-compose.yml`) or
+  `inline`: the old way, in threads of the web server, with the entrypoint
+  resuming them at start. The devcontainer runs inline.
+- `CLOUDBENCH_WORKER_POLL_INTERVAL` — seconds between the worker's looks for
+  new work (default `1`).
+- `CLOUDNATIVEGIS_SWEEP_INTERVAL` — the worker checks on quiet conversions this
+  often (default `60`, `0` turns it off).
+
+Run **one** worker, with the same database and data folder as `django`: both
+mount the same volume, where the SQLite database, the staged uploads and the
+catalog lock are (`CLOUDBENCH_CACHE_DIR` is set to its `cache` folder). On
+Kubernetes, run it as a second container in the CloudBench pod, sharing its
+volume. Its health check is a file it touches every few seconds
+(`--heartbeat`).
+
+GeoServer sync and GeoNode publishing still run in the web server.

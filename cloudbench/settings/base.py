@@ -6,6 +6,8 @@ Settings common to all environments (development, production, testing).
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -213,6 +215,17 @@ COOP_COEP_ENABLED = False
 # falling back to PORTOLAN_HOST_EMAIL — omitted when neither is set.
 PORTOLAN_HOST_NAME = os.environ.get("PORTOLAN_HOST_NAME") or "Kartoza"
 PORTOLAN_HOST_EMAIL = os.environ.get("PORTOLAN_HOST_EMAIL", "")
+# Who runs conversions, bulk uploads and the other background work:
+# "inline" - threads of the web process that started it; "worker" - the
+# worker container (manage.py run_worker), which the web process hands it
+# to through the database (apps.s3.background).
+CLOUDBENCH_BACKGROUND = os.environ.get("CLOUDBENCH_BACKGROUND", "inline").strip().lower()
+if CLOUDBENCH_BACKGROUND not in ("inline", "worker"):
+    raise ImproperlyConfigured('CLOUDBENCH_BACKGROUND must be "inline" or "worker".')
+# Seconds between the worker's looks for new work.
+CLOUDBENCH_WORKER_POLL_INTERVAL = max(
+    0.1, float(os.environ.get("CLOUDBENCH_WORKER_POLL_INTERVAL", "1"))
+)
 CLOUDNATIVEGIS_URL = os.environ.get("CLOUDNATIVEGIS_URL", "http://localhost:8000").rstrip("/")
 CLOUDNATIVEGIS_CONVERSION_TIMEOUT = max(
     1, int(os.environ.get("CLOUDNATIVEGIS_CONVERSION_TIMEOUT", "1800"))

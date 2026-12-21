@@ -7,9 +7,8 @@ into the same Portolan sub-catalog folder.
 """
 
 import logging
-import threading
 
-from . import cog, pmtiles
+from . import background, cog, pmtiles
 from .models import CngLiteJob, CngLiteJobStatus
 
 logger = logging.getLogger(__name__)
@@ -65,16 +64,25 @@ def start_geopackage_conversion(job_id, user, layers=None, tables=None):
         depends_on=vector,
         message="Waiting for the vector layers to finish",
     )
-    threading.Thread(target=_run_in_turn, args=(vector.id, raster.id), daemon=True).start()
+    background.start(_run_in_turn, vector.id, raster.id)
     return [vector, raster]
 
 
+@background.task
 def _run_in_turn(vector_id, raster_id):
     """Convert the vector layers, then the raster tables.
 
     Both land in the one sub-catalog, which is the upload's Map Explorer
     layer group (see layer_groups).
     """
+    with background.exclusive(vector_id, raster_id) as free:
+        if free:
+            _convert_in_turn(vector_id, raster_id)
+        else:
+            logger.info("GeoPackage jobs %s and %s are already running", vector_id, raster_id)
+
+
+def _convert_in_turn(vector_id, raster_id):
     try:
         pmtiles.run_conversion(vector_id)
     except Exception:

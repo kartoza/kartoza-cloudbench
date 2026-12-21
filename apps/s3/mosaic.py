@@ -21,7 +21,6 @@ import logging
 import re
 import shutil
 import subprocess
-import threading
 import time
 from pathlib import Path, PurePosixPath
 
@@ -30,7 +29,7 @@ from django.conf import settings
 from django.db import close_old_connections
 from django.utils import timezone
 
-from . import direct_upload, portolan, portolan_mosaic
+from . import background, direct_upload, portolan, portolan_mosaic
 from .client import get_s3_client
 from .cng_lite import (
     _provider_name,
@@ -44,7 +43,7 @@ from .cng_lite import (
     wait_for_job,
 )
 from .cog import prepare_tiff
-from .models import CngLiteJob, CngLiteJobStatus, JobCancelled
+from .models import ACTIVE_CNG_LITE_JOB_STATUSES, CngLiteJob, CngLiteJobStatus, JobCancelled
 
 logger = logging.getLogger(__name__)
 
@@ -199,7 +198,7 @@ def start_mosaic(
             headers.append((tile_name, read_header(path)))
         check_tiles(headers)
         job.save()
-        threading.Thread(target=run_mosaic, args=(job.id,), daemon=True).start()
+        background.start(run_mosaic, job.id)
     except Exception:
         shutil.rmtree(job_directory(KIND, job.id), ignore_errors=True)
         raise
@@ -235,6 +234,7 @@ def _upload(s3_client, bucket, path: Path, key: str, content_type: str) -> None:
         )
 
 
+@background.task
 def run_mosaic(job_id):
     """Have CloudNativeGIS build the mosaic, then publish its catalog metadata.
 
@@ -243,9 +243,22 @@ def run_mosaic(job_id):
     work - converting the tiles, merging the web mosaic, building the VRT,
     rendering the thumbnail - and the large files never touch CloudBench.
     It then writes only the small files: the STAC items, items.parquet, the
-    collection and its docs.
+    collection and its docs. Not if it's over, or running here already.
     """
     close_old_connections()
+    with background.exclusive(job_id) as free:
+        if not free:
+            logger.info("Mosaic %s is already running", job_id)
+            return
+        if not CngLiteJob.objects.filter(
+            pk=job_id, status__in=ACTIVE_CNG_LITE_JOB_STATUSES
+        ).exists():
+            logger.info("Mosaic %s is already over", job_id)
+            return
+        _run_mosaic(job_id)
+
+
+def _run_mosaic(job_id):
     directory = job_directory(KIND, job_id)
     job = None
     try:

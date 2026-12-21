@@ -45,7 +45,7 @@ def s3(settings, connection):
     with (
         patch("apps.s3.bulk.get_s3_client", return_value=bucket),
         patch("apps.s3.cng_lite.get_s3_client", return_value=bucket),
-        patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Mock())),
+        patch("apps.s3.background.threading", SimpleNamespace(Thread=Mock())),
     ):
         yield bucket
 

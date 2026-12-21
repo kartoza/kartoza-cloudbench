@@ -7,6 +7,21 @@ echo "----------------------------------------------------"
 
 cd /app
 
+# The worker container (CLOUDBENCH_BACKGROUND=worker): the web container
+# migrates the database, collects the static files and creates the admin.
+# Two containers migrating one SQLite file at once would clash, so this
+# only waits for the migrations to be in.
+if [ "$3" = "run_worker" ]; then
+    echo "Waiting for the database migrations..."
+    until python manage.py migrate --check >/dev/null 2>&1; do
+        sleep 5
+    done
+    echo "----------------------------------------------------"
+    echo "READY"
+    echo "----------------------------------------------------"
+    exec "$@"
+fi
+
 echo "Applying database migrations..."
 python manage.py migrate --noinput
 
@@ -44,8 +59,9 @@ python manage.py check_cloudnativegis || echo "  CloudNativeGIS: check failed to
 
 # Conversions run in threads of the web server, so this restart cut short
 # any that were in progress. Carry them on in the background - only when
-# starting the server itself, not for one-off commands (shell, migrate, ...).
-if [ "$1" = "gunicorn" ]; then
+# starting the server itself, not for one-off commands (shell, migrate, ...),
+# and not when the worker container runs them (it resumes them itself).
+if [ "$1" = "gunicorn" ] && [ "${CLOUDBENCH_BACKGROUND:-inline}" != "worker" ]; then
     echo "Resuming interrupted CloudNativeGIS conversions in the background..."
     python manage.py resume_conversions &
     if [ "${CLOUDNATIVEGIS_SWEEP_INTERVAL:-60}" -gt 0 ]; then

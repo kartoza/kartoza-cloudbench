@@ -516,7 +516,7 @@ def test_retrying_builds_the_vrt_again(batch, s3, scratch):
     batch.refresh_from_db()
     assert (batch.status, batch.vrt["count"]) == ("partial", 2)
 
-    with patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Mock())):
+    with patch("apps.s3.background.threading", SimpleNamespace(Thread=Mock())):
         bulk.retry_failed(batch)
 
     batch.refresh_from_db()

@@ -29,6 +29,10 @@ logs:
 logs-vite:
 	docker compose logs -f vite
 
+# Follow the background worker's logs
+logs-worker:
+	docker compose logs -f worker
+
 # Open a shell inside the running vite container
 shell-vite:
 	docker compose exec vite sh

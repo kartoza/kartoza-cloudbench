@@ -50,6 +50,9 @@ services:
       # request with an HTML error page instead of JSON, which the web app
       # then shows as "Failed to load dashboard: Unknown error".
       - DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,[::1],django
+      # runserver runs the background work itself, reloading with the code.
+      # `docker compose --profile worker` starts the worker container too.
+      - CLOUDBENCH_BACKGROUND=inline
     ports:
       - "8000:8000"
     # Let the image's own entrypoint.sh run as normal (migrate,
@@ -60,6 +63,13 @@ services:
     # anyway", which also silently skipped admin-user creation and made
     # `admin`/`admin` login impossible in this container.
     command: ["python", "manage.py", "runserver", "0.0.0.0:8000"]
+
+  worker:
+    profiles: [ "worker" ]
+    image: kartoza/cloudbench:vscode
+    volumes:
+      - ../:/app
+      - vscode-cloudbench-folder:${CLOUDBENCH_DATA_FOLDER:-/home/web/cloudbench_data}
 
   vite:
     # Same image as django (already has Node 20 + npm from the `vscode`

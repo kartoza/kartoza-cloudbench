@@ -16,6 +16,18 @@ services:
     ports:
       - "${HTTP_PORT:-8000}:8000"
 
+  worker:
+    build:
+      context: ../
+      dockerfile: deployment/docker/Dockerfile
+      target: prod
+    volumes:
+      - ../apps:/app/apps:z
+      - ../cloudbench:/app/cloudbench:z
+      - ../tui:/app/tui:z
+      - ../manage.py:/app/manage.py:z
+      - ./volumes/data:${CLOUDBENCH_DATA_FOLDER:-/home/web/cloudbench_data}:z
+
   vite:
     profiles: [ "dev" ]
     image: node:20-alpine
@@ -48,6 +60,7 @@ services:
     environment:
       - DJANGO_SETTINGS_MODULE=cloudbench.settings.development
       - DJANGO_DEBUG=true
+      - CLOUDBENCH_BACKGROUND=inline
       - CLOUDBENCH_DATA_FOLDER=${CLOUDBENCH_DATA_FOLDER:-/home/web/cloudbench_data}
       - CLOUDNATIVEGIS_URL=${CLOUDNATIVEGIS_URL:-http://cloudnativegis-processing:8000}
       - CLOUDNATIVEGIS_CONVERSION_TIMEOUT=${CLOUDNATIVEGIS_CONVERSION_TIMEOUT:-1800}
