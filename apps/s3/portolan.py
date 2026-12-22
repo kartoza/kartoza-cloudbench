@@ -654,19 +654,67 @@ def _load_json(s3_client, key: str) -> dict | None:
         return None
 
 
+DEFAULT_STYLE_ID = "default"
+_STYLE_ASSET_PREFIX = "style-"
+
+
+class StyleError(ValueError):
+    """A style can't be added/removed (no such layer or style, or the default)."""
+
+
+def style_assets(collection: dict) -> dict[str, dict]:
+    """A collection's style assets ({asset key: asset}), the default first.
+
+    A layer has its default style ("style-default", roles style + default)
+    and any others added from the style editor (see add_layer_style), each
+    "style-<id>" with role style, its file "styles/<id>.json".
+    """
+    assets = collection.get("assets", {})
+    default = f"{_STYLE_ASSET_PREFIX}{DEFAULT_STYLE_ID}"
+    found = {
+        name: asset
+        for name, asset in assets.items()
+        if isinstance(asset, dict) and (name == default or "style" in (asset.get("roles") or []))
+    }
+    return dict(sorted(found.items(), key=lambda item: item[0] != default))
+
+
+def _style_asset_for(collection: dict, folder: str, key: str) -> str | None:
+    """The asset key of the style saved at `key`, if the collection lists it."""
+    for name, asset in style_assets(collection).items():
+        if posixpath.normpath(posixpath.join(folder, str(asset.get("href", "")))) == key:
+            return name
+    return None
+
+
+def _style_folder(key: str) -> str | None:
+    """The layer folder of a style file "<folder>/styles/<id>.json", else None."""
+    folder, sep, filename = key.rpartition("/styles/")
+    if not sep or not folder or "/" in filename or not filename.endswith(".json"):
+        return None
+    return folder
+
+
+def _put_collection(s3_client, folder: str, collection: dict) -> None:
+    s3_client.put_object(
+        key=f"{folder}/collection.json",
+        body=json.dumps(collection, indent=2).encode("utf-8"),
+        content_type="application/json",
+    )
+
+
 def layer_style(s3_client, key: str) -> dict | None:
-    """The collection.json of the layer whose default style `key` is, if it is one.
+    """The collection.json of the layer one of whose styles `key` is, if it is one.
 
     The style editor saves a layer's style through a plain upload, to
-    "<layer folder>/styles/default.json" (see record_style).
+    "<layer folder>/styles/<id>.json" (see record_style); only a style the
+    layer's collection.json lists counts.
     """
-    if not key.endswith(f"/{STYLE_KEY}"):
+    folder = _style_folder(key)
+    if folder is None:
         return None
-    folder = key.removesuffix(f"/{STYLE_KEY}")
     collection = _load_json(s3_client, f"{folder}/collection.json")
-    asset = (collection or {}).get("assets", {}).get("style-default") or {}
-    href = str(asset.get("href", ""))
-    if posixpath.normpath(posixpath.join(folder, href)) != key:
+    if not collection or _style_asset_for(collection, folder, key) is None:
         return None
     return collection
 
@@ -679,16 +727,214 @@ def record_style(s3_client, key: str, collection: dict, body: bytes) -> None:
     published would go stale on the first edit, which Portolan counts as a
     conformance failure.
     """
-    folder = key.removesuffix(f"/{STYLE_KEY}")
-    collection["assets"]["style-default"].update(_file_fields({"file": file_of(body)}))
+    folder = _style_folder(key) or ""
+    name = _style_asset_for(collection, folder, key)
+    if name is None:
+        return
+    collection["assets"][name].update(_file_fields({"file": file_of(body)}))
     extensions = collection.setdefault("stac_extensions", [])
     if FILE_SCHEMA not in extensions:
         extensions.append(FILE_SCHEMA)
+    _put_collection(s3_client, folder, collection)
+
+
+def _style_summary(folder: str, name: str, asset: dict) -> dict:
+    style_id = name.removeprefix(_STYLE_ASSET_PREFIX)
+    return {
+        "id": style_id,
+        "title": asset.get("title") or style_id,
+        "key": posixpath.normpath(posixpath.join(folder, str(asset.get("href", "")))),
+        "isDefault": style_id == DEFAULT_STYLE_ID,
+    }
+
+
+def _styled_collection(s3_client, folder: str) -> dict:
+    collection = _load_json(s3_client, f"{folder}/collection.json")
+    if not collection or not style_assets(collection):
+        raise StyleError("No styled layer in this folder.")
+    return collection
+
+
+def layer_styles(s3_client, folder: str) -> list[dict]:
+    """[{'id', 'title', 'key', 'isDefault'}] for each style of the layer in `folder`.
+
+    The default style first. Raises StyleError if `folder` holds no layer
+    with a style (none published there, or a point cloud). One the
+    collection still lists whose file is gone (deleted straight from the
+    bucket) is left out; the default style always counts.
+    """
+    collection = _styled_collection(s3_client, folder)
+    present = {
+        obj["key"]
+        for obj in s3_client.list_objects(prefix=f"{folder}/styles/", delimiter="", max_keys=1000)[
+            "objects"
+        ]
+    }
+    summaries = [
+        _style_summary(folder, name, asset) for name, asset in style_assets(collection).items()
+    ]
+    return [style for style in summaries if style["isDefault"] or style["key"] in present]
+
+
+def add_layer_style(s3_client, folder: str, title: str, copy_from: str = DEFAULT_STYLE_ID) -> dict:
+    """Add a style to the layer in `folder`, a copy of its style `copy_from`.
+
+    Written to "styles/<id>.json" (the id from `title`, made unique) and
+    listed in the layer's collection.json as "style-<id>", role style, with
+    its checksum. A copy keeps the source's relative data URL
+    ("pmtiles://../<file>"), so it draws the layer as it is. Returns the new
+    style's summary (see layer_styles).
+    """
+    title = (title or "").strip()
+    if not title:
+        raise StyleError("A style needs a name.")
+    collection = _styled_collection(s3_client, folder)
+    styles = style_assets(collection)
+    source = styles.get(f"{_STYLE_ASSET_PREFIX}{copy_from}")
+    if source is None:
+        raise StyleError(f"No style '{copy_from}' to copy.")
+    try:
+        style = json.loads(
+            s3_client.get_object(posixpath.normpath(posixpath.join(folder, source["href"])))
+        )
+    except Exception as exc:
+        raise StyleError(f"Style '{copy_from}' can't be read.") from exc
+    style["name"] = title
+
+    style_id = _new_style_id(s3_client, folder, collection, title)
+    body = json.dumps(style, indent=2).encode("utf-8")
     s3_client.put_object(
-        key=f"{folder}/collection.json",
-        body=json.dumps(collection, indent=2).encode("utf-8"),
-        content_type="application/json",
+        key=f"{folder}/styles/{style_id}.json", body=body, content_type=STYLE_MEDIA_TYPE
     )
+    return _list_style(s3_client, folder, collection, style_id, f"{style_id}.json", title, body)
+
+
+def _object_exists(s3_client, key: str) -> bool:
+    """Whether `key` is in the bucket (a bucket error raises, not False)."""
+    listed = s3_client.list_objects(prefix=key, delimiter="", max_keys=10)["objects"]
+    return any(obj["key"] == key for obj in listed)
+
+
+def _new_style_id(s3_client, folder: str, collection: dict, title: str) -> str:
+    """A style id from `title`, taken by no other asset of the collection.
+
+    A style the collection still lists whose file is gone (deleted straight
+    from the bucket) doesn't count: its id is taken over, so uploading
+    "test.json" again after deleting it is "test" again, not "test-2".
+    """
+    assets = collection.get("assets", {})
+    styles = style_assets(collection)
+    taken = {name.removeprefix(_STYLE_ASSET_PREFIX) for name in assets}
+    base = sanitize_layer_id(title)
+    candidate, n = base, 2
+    while candidate in taken:
+        stale = styles.get(f"{_STYLE_ASSET_PREFIX}{candidate}")
+        if (
+            stale is not None
+            and candidate != DEFAULT_STYLE_ID
+            and not _object_exists(
+                s3_client, posixpath.normpath(posixpath.join(folder, str(stale.get("href", ""))))
+            )
+        ):
+            break
+        candidate, n = f"{base}-{n}", n + 1
+    return candidate
+
+
+def _list_style(
+    s3_client,
+    folder: str,
+    collection: dict,
+    style_id: str,
+    filename: str,
+    title: str,
+    body: bytes,
+) -> dict:
+    """List the style saved at "<folder>/styles/<filename>" in the collection.json.
+
+    As "style-<style_id>", role style, with its checksum. Returns the
+    style's summary (see layer_styles).
+    """
+    name = f"{_STYLE_ASSET_PREFIX}{style_id}"
+    collection.setdefault("assets", {})[name] = {
+        "href": f"./styles/{filename}",
+        "type": STYLE_MEDIA_TYPE,
+        "title": title,
+        "roles": ["style"],
+        **_file_fields({"file": file_of(body)}),
+    }
+    extensions = collection.setdefault("stac_extensions", [])
+    if FILE_SCHEMA not in extensions:
+        extensions.append(FILE_SCHEMA)
+    _put_collection(s3_client, folder, collection)
+    return _style_summary(folder, name, collection["assets"][name])
+
+
+def parse_style(body: bytes) -> dict:
+    """`body` as a MapLibre style; StyleError if it isn't one."""
+    try:
+        style = json.loads(body)
+    except ValueError as exc:  # UnicodeDecodeError is one too
+        raise StyleError("Not a valid JSON file.") from exc
+    if (
+        not isinstance(style, dict)
+        or style.get("version") != 8
+        or not isinstance(style.get("layers"), list)
+    ):
+        raise StyleError('A MapLibre style needs "version": 8 and a "layers" list.')
+    return style
+
+
+def upload_layer_style(s3_client, folder: str, filename: str, body: bytes) -> dict:
+    """Add an uploaded style file to the layer in `folder`.
+
+    `body` must be a MapLibre style (StyleError otherwise).
+    """
+    style = parse_style(body)
+    collection = _styled_collection(s3_client, folder)
+    stem = posixpath.basename(filename or "").removesuffix(".json").strip() or "style"
+    name = style.get("name")
+    title = name.strip() if isinstance(name, str) and name.strip() else stem
+    style_id = _new_style_id(s3_client, folder, collection, stem)
+    s3_client.put_object(
+        key=f"{folder}/styles/{style_id}.json", body=body, content_type=STYLE_MEDIA_TYPE
+    )
+    return _list_style(s3_client, folder, collection, style_id, f"{style_id}.json", title, body)
+
+
+def unlist_deleted_style(s3_client, key: str) -> None:
+    """Drop a deleted style file's entry from its layer's collection.json.
+
+    For a style deleted as a file (the S3 browser's Delete) rather than with
+    delete_layer_style: without this its id would stay taken, and the layer
+    would list a style with no file. The default style stays listed - the
+    layer's catalog entry requires it.
+    """
+    folder = _style_folder(key)
+    if folder is None:
+        return
+    collection = _load_json(s3_client, f"{folder}/collection.json")
+    if not collection:
+        return
+    name = _style_asset_for(collection, folder, key)
+    if name is None or name == f"{_STYLE_ASSET_PREFIX}{DEFAULT_STYLE_ID}":
+        return
+    del collection["assets"][name]
+    _put_collection(s3_client, folder, collection)
+
+
+def delete_layer_style(s3_client, folder: str, style_id: str) -> None:
+    """Remove a style (its file and its collection.json asset); not the default."""
+    collection = _styled_collection(s3_client, folder)
+    name = f"{_STYLE_ASSET_PREFIX}{style_id}"
+    asset = style_assets(collection).get(name)
+    if asset is None:
+        raise StyleError(f"No style '{style_id}'.")
+    if style_id == DEFAULT_STYLE_ID:
+        raise StyleError("The default style can't be removed.")
+    del collection["assets"][name]
+    _put_collection(s3_client, folder, collection)
+    s3_client.delete_object(posixpath.normpath(posixpath.join(folder, asset["href"])))
 
 
 ROOT_README_KEY = "README.md"

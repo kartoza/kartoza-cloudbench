@@ -1,4 +1,4 @@
-"""The bulk upload API (apps.s3.bulk_views)."""
+"""The bulk upload API (apps.s3.views.bulk_upload)."""
 
 from datetime import timedelta
 from types import SimpleNamespace

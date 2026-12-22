@@ -120,6 +120,35 @@ export async function addCogLayer(
   return metadata.bbox
 }
 
+/**
+ * Draws an already-added COG layer with another of its styles: its source
+ * again, with the style's colour ramp, and its layer with the style's paint -
+ * where it was in the map's layer order.
+ */
+export function applyCogStyle(
+  mapInstance: maplibregl.Map,
+  layerId: string,
+  url: string,
+  opacity: number,
+  style: CogStyle
+): void {
+  const order = (mapInstance.getStyle()?.layers ?? []).map((l) => l.id)
+  const at = order.indexOf(layerId)
+  const beforeId = at >= 0 ? order.slice(at + 1).find((id) => !!mapInstance.getLayer(id)) : undefined
+  if (mapInstance.getLayer(layerId)) mapInstance.removeLayer(layerId)
+  if (mapInstance.getSource(layerId)) mapInstance.removeSource(layerId)
+  mapInstance.addSource(layerId, { type: 'raster', url: `cog://${url}${style.hash}`, tileSize: 256 })
+  mapInstance.addLayer(
+    {
+      id: layerId,
+      type: 'raster',
+      source: layerId,
+      paint: { ...style.paint, 'raster-opacity': opacity / 100 },
+    } as maplibregl.LayerSpecification,
+    beforeId
+  )
+}
+
 export function isRenderedIdFor(renderedId: string, layerId: string): boolean {
   return (
     renderedId === `${layerId}-fill` ||

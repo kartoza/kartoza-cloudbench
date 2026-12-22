@@ -878,7 +878,7 @@ def test_saving_a_style_records_its_new_checksum(django_user_model):
     edited = json.dumps({"version": 8, "layers": [{"id": "edited"}]}).encode()
     api = APIClient()
     api.force_authenticate(user=owner)
-    with patch("apps.s3.views.get_s3_client", return_value=s3):
+    with patch("apps.s3.views.upload.get_s3_client", return_value=s3):
         # As the style editor saves it: a plain upload, as application/json.
         response = api.post(
             f"/api/s3/upload/{connection.id}",
@@ -903,3 +903,309 @@ def test_only_a_layers_own_style_counts():
     assert portolan.layer_style(s3, "maps/roads/styles/other.json") is None
     assert portolan.layer_style(s3, "maps/rivers/styles/default.json") is None  # no layer
     assert portolan.layer_style(s3, "styles/default.json") is None
+
+
+def test_a_layer_lists_its_default_style():
+    s3 = FakeS3()
+    published_layer(s3)
+
+    assert portolan.layer_styles(s3, "maps/roads") == [
+        {
+            "id": "default",
+            "title": "Roads default style",
+            "key": "maps/roads/styles/default.json",
+            "isDefault": True,
+        }
+    ]
+    with pytest.raises(portolan.StyleError):
+        portolan.layer_styles(s3, "maps/rivers")  # no layer
+
+
+def test_adding_a_style_copies_one_and_records_it():
+    s3 = FakeS3()
+    published_layer(s3)
+
+    style = portolan.add_layer_style(s3, "maps/roads", "Night mode")
+
+    assert style == {
+        "id": "night-mode",
+        "title": "Night mode",
+        "key": "maps/roads/styles/night-mode.json",
+        "isDefault": False,
+    }
+    body = s3.objects["maps/roads/styles/night-mode.json"]
+    default = json.loads(s3.objects["maps/roads/styles/default.json"])
+    assert json.loads(body) == {**default, "name": "Night mode"}
+    assert s3.content_types["maps/roads/styles/night-mode.json"] == portolan.STYLE_MEDIA_TYPE
+    asset = s3.json("maps/roads/collection.json")["assets"]["style-night-mode"]
+    assert asset["href"] == "./styles/night-mode.json"
+    assert asset["roles"] == ["style"]
+    assert asset["file:checksum"] == portolan.file_of(body)["checksum"]
+    assert [s["id"] for s in portolan.layer_styles(s3, "maps/roads")] == ["default", "night-mode"]
+    # It counts as the layer's style, so saving it records its checksum.
+    assert portolan.layer_style(s3, "maps/roads/styles/night-mode.json")
+
+
+def test_a_style_id_never_takes_another_ones():
+    s3 = FakeS3()
+    published_layer(s3)
+
+    first = portolan.add_layer_style(s3, "maps/roads", "Night")
+    second = portolan.add_layer_style(s3, "maps/roads", "night!", copy_from="night")
+    default = portolan.add_layer_style(s3, "maps/roads", "Default")
+
+    assert (first["id"], second["id"], default["id"]) == ("night", "night-2", "default-2")
+    assert json.loads(s3.objects["maps/roads/styles/night-2.json"])["name"] == "night!"
+    # The default style is left as it was.
+    assert (
+        style_checksum(s3)
+        == portolan.file_of(s3.objects["maps/roads/styles/default.json"])["checksum"]
+    )
+
+
+def test_adding_a_style_needs_a_name_and_a_style_to_copy():
+    s3 = FakeS3()
+    published_layer(s3)
+
+    with pytest.raises(portolan.StyleError):
+        portolan.add_layer_style(s3, "maps/roads", "  ")
+    with pytest.raises(portolan.StyleError):
+        portolan.add_layer_style(s3, "maps/roads", "Night", copy_from="nope")
+    with pytest.raises(portolan.StyleError):
+        portolan.add_layer_style(s3, "maps/rivers", "Night")
+
+
+def test_removing_a_style_but_never_the_default():
+    s3 = FakeS3()
+    published_layer(s3)
+    portolan.add_layer_style(s3, "maps/roads", "Night")
+
+    with pytest.raises(portolan.StyleError):
+        portolan.delete_layer_style(s3, "maps/roads", "default")
+    with pytest.raises(portolan.StyleError):
+        portolan.delete_layer_style(s3, "maps/roads", "nope")
+    portolan.delete_layer_style(s3, "maps/roads", "night")
+
+    assert "maps/roads/styles/night.json" not in s3.objects
+    assert "style-night" not in s3.json("maps/roads/collection.json")["assets"]
+    assert "maps/roads/styles/default.json" in s3.objects
+
+
+@pytest.mark.django_db
+def test_saving_an_added_style_records_its_checksum(django_user_model):
+    owner = django_user_model.objects.create(username="7")
+    connection = S3Connection.objects.create(owner=owner, name="MinIO", endpoint="minio:9000")
+    s3 = FakeS3()
+    published_layer(s3)
+    portolan.add_layer_style(s3, "maps/roads", "Night")
+    default_checksum = style_checksum(s3)
+    edited = json.dumps({"version": 8, "layers": [{"id": "night"}]}).encode()
+    api = APIClient()
+    api.force_authenticate(user=owner)
+    with patch("apps.s3.views.upload.get_s3_client", return_value=s3):
+        response = api.post(
+            f"/api/s3/upload/{connection.id}",
+            {
+                "file": SimpleUploadedFile("night.json", edited, "application/json"),
+                "key": "maps/roads/styles/night.json",
+            },
+            format="multipart",
+        )
+
+    assert response.status_code == 201
+    assets = s3.json("maps/roads/collection.json")["assets"]
+    assert assets["style-night"]["file:checksum"] == portolan.file_of(edited)["checksum"]
+    assert assets["style-default"]["file:checksum"] == default_checksum
+    assert s3.content_types["maps/roads/styles/night.json"] == portolan.STYLE_MEDIA_TYPE
+
+
+@pytest.mark.django_db
+def test_layer_styles_api(django_user_model):
+    owner = django_user_model.objects.create(username="7")
+    connection = S3Connection.objects.create(owner=owner, name="MinIO", endpoint="minio:9000")
+    s3 = FakeS3()
+    published_layer(s3)
+    api = APIClient()
+    api.force_authenticate(user=owner)
+    url = f"/api/s3/styles/{connection.id}"
+    with patch("apps.s3.views.styles.get_s3_client", return_value=s3):
+        added = api.post(
+            url, {"folder": "maps/roads/", "title": "Night", "copyFrom": "default"}, format="json"
+        )
+        listed = api.get(url, {"folder": "maps/roads"})
+        refused = api.delete(f"{url}?folder=maps/roads&id=default")
+        removed = api.delete(f"{url}?folder=maps/roads&id=night")
+        missing = api.get(url, {"folder": "maps/rivers"})
+        unnamed = api.post(url, {"folder": "maps/roads"}, format="json")
+
+    assert added.status_code == 201
+    assert added.json()["key"] == "maps/roads/styles/night.json"
+    assert [s["id"] for s in listed.json()["styles"]] == ["default", "night"]
+    assert refused.status_code == 400
+    assert removed.status_code == 204
+    assert "maps/roads/styles/night.json" not in s3.objects
+    assert missing.status_code == 404
+    assert unnamed.status_code == 400
+
+
+def upload_style(s3, owner, connection, folder, filename, body):
+    api = APIClient()
+    api.force_authenticate(user=owner)
+    with patch("apps.s3.views.styles.get_s3_client", return_value=s3):
+        return api.post(
+            f"/api/s3/styles/{connection.id}/upload",
+            {"folder": folder, "file": SimpleUploadedFile(filename, body, "application/json")},
+            format="multipart",
+        )
+
+
+@pytest.mark.django_db
+def test_an_uploaded_style_becomes_one_of_the_layers_styles(django_user_model):
+    owner = django_user_model.objects.create(username="7")
+    connection = S3Connection.objects.create(owner=owner, name="MinIO", endpoint="minio:9000")
+    s3 = FakeS3()
+    published_layer(s3)
+    body = json.dumps({"version": 8, "name": "Night", "sources": {}, "layers": []}).encode()
+
+    response = upload_style(s3, owner, connection, "maps/roads", "My Night.json", body)
+
+    assert response.status_code == 201
+    assert response.json() == {
+        "id": "my-night",
+        "title": "Night",
+        "key": "maps/roads/styles/my-night.json",
+        "isDefault": False,
+    }
+    assert s3.objects["maps/roads/styles/my-night.json"] == body
+    assert s3.content_types["maps/roads/styles/my-night.json"] == portolan.STYLE_MEDIA_TYPE
+    asset = s3.json("maps/roads/collection.json")["assets"]["style-my-night"]
+    assert asset["href"] == "./styles/my-night.json"
+    assert asset["file:checksum"] == portolan.file_of(body)["checksum"]
+    assert [s["id"] for s in portolan.layer_styles(s3, "maps/roads")] == ["default", "my-night"]
+
+
+@pytest.mark.django_db
+def test_an_uploaded_style_never_overwrites_another(django_user_model):
+    owner = django_user_model.objects.create(username="7")
+    connection = S3Connection.objects.create(owner=owner, name="MinIO", endpoint="minio:9000")
+    s3 = FakeS3()
+    published_layer(s3)
+    default = s3.objects["maps/roads/styles/default.json"]
+    body = json.dumps({"version": 8, "layers": []}).encode()
+
+    response = upload_style(s3, owner, connection, "maps/roads", "default.json", body)
+
+    assert response.status_code == 201
+    # Titled after its file, as it has no name.
+    assert (response.json()["id"], response.json()["title"]) == ("default-2", "default")
+    assert s3.objects["maps/roads/styles/default.json"] == default
+    assert s3.objects["maps/roads/styles/default-2.json"] == body
+
+
+@pytest.mark.django_db
+def test_only_a_style_is_uploaded_and_only_to_a_layer(django_user_model):
+    owner = django_user_model.objects.create(username="7")
+    connection = S3Connection.objects.create(owner=owner, name="MinIO", endpoint="minio:9000")
+    s3 = FakeS3()
+    published_layer(s3)
+    collection = s3.objects["maps/roads/collection.json"]
+    style = json.dumps({"version": 8, "layers": []}).encode()
+
+    not_json = upload_style(s3, owner, connection, "maps/roads", "bad.json", b"{nope")
+    not_style = upload_style(s3, owner, connection, "maps/roads", "bad.json", b'{"version": 7}')
+    no_layer = upload_style(s3, owner, connection, "maps/rivers", "night.json", style)
+
+    assert [r.status_code for r in (not_json, not_style, no_layer)] == [400, 400, 400]
+    assert not any(key.endswith(("bad.json", "night.json")) for key in s3.objects)
+    assert s3.objects["maps/roads/collection.json"] == collection
+
+
+@pytest.mark.django_db
+def test_a_json_file_uploaded_as_a_file_stays_a_plain_file(django_user_model):
+    owner = django_user_model.objects.create(username="7")
+    connection = S3Connection.objects.create(owner=owner, name="MinIO", endpoint="minio:9000")
+    s3 = FakeS3()
+    published_layer(s3)
+    collection = s3.objects["maps/roads/collection.json"]
+    api = APIClient()
+    api.force_authenticate(user=owner)
+    body = json.dumps({"version": 8, "layers": []}).encode()
+    with patch("apps.s3.views.upload.get_s3_client", return_value=s3):
+        response = api.post(
+            f"/api/s3/upload/{connection.id}",
+            {
+                "file": SimpleUploadedFile("night.json", body, "application/json"),
+                "key": "maps/roads/styles/night.json",
+            },
+            format="multipart",
+        )
+
+    assert response.status_code == 201
+    assert s3.content_types["maps/roads/styles/night.json"] == "application/json"
+    assert s3.objects["maps/roads/collection.json"] == collection
+
+
+@pytest.mark.django_db
+def test_a_bucket_failing_a_style_upload_is_reported_as_json(django_user_model):
+    owner = django_user_model.objects.create(username="7")
+    connection = S3Connection.objects.create(owner=owner, name="MinIO", endpoint="minio:9000")
+    s3 = FakeS3()
+    published_layer(s3)
+    s3.put_object = Mock(side_effect=RuntimeError("Access Denied"))
+    body = json.dumps({"version": 8, "layers": []}).encode()
+
+    response = upload_style(s3, owner, connection, "maps/roads", "night.json", body)
+
+    assert response.status_code == 502
+    assert response.json() == {"error": "The bucket failed: Access Denied"}
+
+
+@pytest.mark.django_db
+def test_a_style_deleted_as_a_file_can_be_uploaded_again_under_its_name(django_user_model):
+    owner = django_user_model.objects.create(username="7")
+    connection = S3Connection.objects.create(owner=owner, name="MinIO", endpoint="minio:9000")
+    s3 = FakeS3()
+    published_layer(s3)
+    body = json.dumps({"version": 8, "layers": []}).encode()
+    upload_style(s3, owner, connection, "maps/roads", "test.json", body)
+    api = APIClient()
+    api.force_authenticate(user=owner)
+
+    with patch("apps.s3.views.objects.get_s3_client", return_value=s3):
+        # The S3 browser's Delete, on the file.
+        deleted = api.delete(f"/api/s3/objects/{connection.id}/maps/roads/styles/test.json")
+    assert deleted.status_code == 204
+    assert "style-test" not in s3.json("maps/roads/collection.json")["assets"]
+
+    again = upload_style(s3, owner, connection, "maps/roads", "test.json", body)
+    assert again.json()["key"] == "maps/roads/styles/test.json"
+
+
+@pytest.mark.django_db
+def test_deleting_the_default_style_file_keeps_it_listed(django_user_model):
+    owner = django_user_model.objects.create(username="7")
+    connection = S3Connection.objects.create(owner=owner, name="MinIO", endpoint="minio:9000")
+    s3 = FakeS3()
+    published_layer(s3)
+    api = APIClient()
+    api.force_authenticate(user=owner)
+
+    with patch("apps.s3.views.objects.get_s3_client", return_value=s3):
+        api.delete(f"/api/s3/objects/{connection.id}/maps/roads/styles/default.json")
+
+    assert "style-default" in s3.json("maps/roads/collection.json")["assets"]
+
+
+def test_a_style_whose_file_is_gone_is_neither_listed_nor_in_the_way():
+    s3 = FakeS3()
+    published_layer(s3)
+    portolan.add_layer_style(s3, "maps/roads", "Test")
+    # Deleted outside CloudBench: collection.json still lists it.
+    del s3.objects["maps/roads/styles/test.json"]
+
+    assert [s["id"] for s in portolan.layer_styles(s3, "maps/roads")] == ["default"]
+    again = portolan.upload_layer_style(
+        s3, "maps/roads", "test.json", json.dumps({"version": 8, "layers": []}).encode()
+    )
+    assert again["key"] == "maps/roads/styles/test.json"
+    assert [s["id"] for s in portolan.layer_styles(s3, "maps/roads")] == ["default", "test"]

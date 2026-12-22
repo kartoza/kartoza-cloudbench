@@ -233,6 +233,67 @@ export function styleKeyForPmtiles(pmtilesKey: string): string {
   return folder ? `${folder}/styles/default.json` : 'styles/default.json'
 }
 
+export function layerFolderOf(dataKey: string): string {
+  const lastSlash = dataKey.lastIndexOf('/')
+  return lastSlash >= 0 ? dataKey.slice(0, lastSlash) : ''
+}
+
+export interface LayerStyle {
+  id: string
+  title: string
+  key: string
+  isDefault: boolean
+}
+
+// A layer's styles, the default first. Throws when its folder has no styled layer.
+export async function listLayerStyles(connectionId: string, folder: string): Promise<LayerStyle[]> {
+  const params = new URLSearchParams({ folder })
+  const response = await fetch(`${API_BASE}/s3/styles/${encodeURIComponent(connectionId)}?${params}`)
+  const data = await handleResponse<{ styles: LayerStyle[] }>(response)
+  return data.styles
+}
+
+// Adds a style to a layer, a copy of one of its styles (its default one by default).
+export async function addLayerStyle(
+  connectionId: string,
+  folder: string,
+  title: string,
+  copyFrom = 'default'
+): Promise<LayerStyle> {
+  const response = await fetch(`${API_BASE}/s3/styles/${encodeURIComponent(connectionId)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folder, title, copyFrom }),
+  })
+  return handleResponse(response)
+}
+
+export async function uploadLayerStyle(connectionId: string, folder: string, file: File): Promise<LayerStyle> {
+  const formData = new FormData()
+  formData.append('folder', folder)
+  formData.append('file', file)
+  const response = await fetch(`${API_BASE}/s3/styles/${encodeURIComponent(connectionId)}/upload`, {
+    method: 'POST',
+    body: formData,
+  })
+  return handleResponse(response)
+}
+
+// The layer folder whose styles folder `prefix` (a browsed folder, ending in "/") is, if it is one.
+export function layerFolderOfStylesPrefix(prefix: string): string | null {
+  const match = /^(.+)\/styles\/$/.exec(prefix)
+  return match ? match[1] : null
+}
+
+// Removes one of a layer's styles (not its default one).
+export async function deleteLayerStyle(connectionId: string, folder: string, styleId: string): Promise<void> {
+  const params = new URLSearchParams({ folder, id: styleId })
+  const response = await fetch(`${API_BASE}/s3/styles/${encodeURIComponent(connectionId)}?${params}`, {
+    method: 'DELETE',
+  })
+  await handleResponse<void>(response)
+}
+
 // Fetches a PMTiles layer's saved style, if one exists.
 export async function getPmtilesStyle(
   connectionId: string,
@@ -275,7 +336,8 @@ export async function saveStyleFile(
 export async function openStyleEditor(
   connectionId: string,
   pmtilesKey: string,
-  layerName: string
+  layerName: string,
+  styleKey: string = styleKeyForPmtiles(pmtilesKey)
 ): Promise<void> {
   const tilesUrl = await getS3PresignedUrl(connectionId, pmtilesKey)
 
@@ -295,7 +357,7 @@ export async function openStyleEditor(
     // Raster PMTiles or unreadable metadata/header — Maputnik falls back to its own default view.
   }
 
-  const existing = await getPmtilesStyle(connectionId, pmtilesKey)
+  const existing = await getStyleFile(connectionId, styleKey)
   const style =
     existing ??
     {
@@ -356,7 +418,7 @@ export async function openStyleEditor(
   const params = new URLSearchParams({
     style: dataUrl,
     cbConnectionId: connectionId,
-    cbStyleKey: styleKeyForPmtiles(pmtilesKey),
+    cbStyleKey: styleKey,
   })
   if (dataLayerIndex >= 0) params.set('layer', `-~${dataLayerIndex}`)
 

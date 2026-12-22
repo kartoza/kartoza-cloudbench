@@ -144,7 +144,7 @@ def test_convert_endpoint_accepts_layers_and_tables(inspected):
     assert body["conversionJobId"] == body["conversionJobIds"][0] == str(inspected.id)
 
     # The older one-kind form still works.
-    with patch("apps.s3.views.start_geopackage_conversion") as vector_only:
+    with patch("apps.s3.views.geopackage.start_geopackage_conversion") as vector_only:
         vector_only.return_value = inspected
         legacy = api.post(
             f"/api/s3/gpkg/convert/{inspected.id}", {"layers": ["roads"]}, format="json"

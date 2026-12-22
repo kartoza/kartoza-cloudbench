@@ -150,7 +150,7 @@ def test_upload_starts_conversion_without_putting_zip_in_s3(settings, tmp_path, 
     api.force_authenticate(user=owner)
     with (
         patch("apps.s3.pmtiles.get_s3_client") as get_client,
-        patch("apps.s3.views.get_s3_client", get_client),
+        patch("apps.s3.views.upload.get_s3_client", get_client),
         patch("apps.s3.pmtiles.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
@@ -182,7 +182,7 @@ def test_upload_loose_shapefile_components_starts_conversion(settings, tmp_path,
     api.force_authenticate(user=owner)
     with (
         patch("apps.s3.pmtiles.get_s3_client") as get_client,
-        patch("apps.s3.views.get_s3_client", get_client),
+        patch("apps.s3.views.upload.get_s3_client", get_client),
         patch("apps.s3.pmtiles.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
@@ -219,7 +219,7 @@ def test_upload_without_convert_zips_loose_components(settings, tmp_path):
         archives.append((kwargs["key"], kwargs["body"].read()))
         return {"etag": "test"}
 
-    with patch("apps.s3.views.get_s3_client") as get_client:
+    with patch("apps.s3.views.upload.get_s3_client") as get_client:
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}  # target folder is new
         get_client.return_value.put_object.side_effect = capture_archive

@@ -28,8 +28,8 @@ def engine():
     engine = Mock()
     engine.query_parquet_page.return_value = {"fields": ["osm_id"], "rows": [{"osm_id": "1"}]}
     with (
-        patch("apps.s3.views.get_s3_client", return_value=Mock(bucket="data")),
-        patch("apps.s3.views.get_duckdb_engine", return_value=engine),
+        patch("apps.s3.views.preview.get_s3_client", return_value=Mock(bucket="data")),
+        patch("apps.s3.views.preview.get_duckdb_engine", return_value=engine),
     ):
         yield engine
 
