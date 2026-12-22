@@ -11,7 +11,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from rest_framework.test import APIClient
 
 from apps.s3 import portolan
-from apps.s3.cng_lite import host_contact_email
+from apps.s3.cng_lite import host_contact_email, host_name
 from apps.s3.models import S3Connection
 from apps.s3.portolan import fcntl
 from tests.unit.fake_s3 import FakeS3
@@ -182,6 +182,23 @@ def test_host_contact_email_prefers_connection_then_setting(
 def test_host_contact_email_falls_back_for_unknown_connections(settings, connection_id):
     settings.PORTOLAN_HOST_EMAIL = "info@kartoza.com"
     assert host_contact_email(connection_id) == "info@kartoza.com"
+
+
+@pytest.mark.django_db
+def test_organisation_name_is_the_host_and_takes_no_server_email(settings, django_user_model):
+    settings.PORTOLAN_HOST_NAME = "Kartoza"
+    settings.PORTOLAN_HOST_EMAIL = "info@kartoza.com"
+    connection = S3Connection.objects.create(
+        owner=django_user_model.objects.create(username="owner"),
+        name="MinIO",
+        endpoint="minio:9000",
+        bucket="data",
+        organisation_name="Example Org",
+    )
+
+    assert host_name(str(connection.id)) == "Example Org"
+    assert host_contact_email(str(connection.id)) == ""
+    assert host_name("not-a-uuid") == "Kartoza"
 
 
 def license_links(collection):

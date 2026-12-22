@@ -2,6 +2,7 @@
 
 import os
 
+from django.conf import settings
 from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -118,6 +119,7 @@ class SettingsView(APIView):
                 "theme": config.theme,
                 "pingIntervalSecs": config.ping_interval_secs,
                 "lastLocalPath": config.last_local_path,
+                "defaultOrganisationName": settings.PORTOLAN_HOST_NAME,
             }
         )
 

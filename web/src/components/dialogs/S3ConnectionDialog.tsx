@@ -87,6 +87,8 @@ export default function S3ConnectionDialog() {
   const [useSSL, setUseSSL] = useState(true)
   const [pathStyle, setPathStyle] = useState(true)
   const [contactEmail, setContactEmail] = useState('')
+  const [organisationName, setOrganisationName] = useState('')
+  const [defaultOrganisationName, setDefaultOrganisationName] = useState('')
   const [showSecretKey, setShowSecretKey] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(false)
   // Once the user manually edits a connectivity toggle, stop silently
@@ -105,6 +107,12 @@ export default function S3ConnectionDialog() {
   const isEditMode = dialogData?.mode === 'edit'
   const connectionId = dialogData?.data?.connectionId as string | undefined
 
+  useEffect(() => {
+    if (!isOpen) return
+    // Only the helper text needs it: without it, the default goes unnamed.
+    api.getDefaultOrganisationName().then(setDefaultOrganisationName, () => {})
+  }, [isOpen])
+
   // Load existing data in edit mode
   useEffect(() => {
     if (isOpen && isEditMode && connectionId) {
@@ -119,6 +127,7 @@ export default function S3ConnectionDialog() {
         setUseSSL(conn.useSSL)
         setPathStyle(conn.pathStyle)
         setContactEmail(conn.contactEmail || '')
+        setOrganisationName(conn.organisationName || '')
         setSavedKey(
           connectivityKey({
             endpoint: conn.endpoint,
@@ -152,6 +161,7 @@ export default function S3ConnectionDialog() {
       setSecretKey('')
       setRegion('')
       setContactEmail('')
+      setOrganisationName('')
       setUseSSL(deriveConnectionDefaults(defaultEndpoint).useSSL)
       setPathStyle(deriveConnectionDefaults(defaultEndpoint).pathStyle)
       setShowSecretKey(false)
@@ -248,6 +258,7 @@ export default function S3ConnectionDialog() {
         pathStyle,
         // Always sent (even blank) so clearing it on edit takes effect.
         contactEmail: contactEmail.trim(),
+        organisationName: organisationName.trim(),
       }
 
       if (isEditMode && connectionId) {
@@ -381,6 +392,22 @@ export default function S3ConnectionDialog() {
             </FormControl>
 
             <FormControl>
+              <FormLabel fontWeight="500" color="gray.700">Organisation Name (optional)</FormLabel>
+              <Input
+                value={organisationName}
+                placeholder={defaultOrganisationName}
+                onChange={(e) => setOrganisationName(e.target.value)}
+                maxLength={255}
+                size="lg"
+                borderRadius="lg"
+              />
+              <FormHelperText>
+                Published as the host of this bucket&apos;s data. Leave blank to use the server default
+                {defaultOrganisationName && ` (${defaultOrganisationName})`}.
+              </FormHelperText>
+            </FormControl>
+
+            <FormControl>
               <FormLabel fontWeight="500" color="gray.700">Contact Email (optional)</FormLabel>
               <Input
                 type="email"
@@ -391,7 +418,7 @@ export default function S3ConnectionDialog() {
                 borderRadius="lg"
               />
               <FormHelperText>
-                Published as the host contact in this bucket&apos;s catalog. Leave blank to use the server default.
+                Published as the host contact in this bucket&apos;s data.
               </FormHelperText>
             </FormControl>
 
@@ -408,7 +435,7 @@ export default function S3ConnectionDialog() {
               </Button>
               {!showAdvanced && (
                 <Text fontSize="xs" color="gray.400" mt={1}>
-                  Region, SSL and addressing style — auto-detected from the endpoint, override if needed.
+                  Region, SSL and addressing style (auto-detected from the endpoint).
                 </Text>
               )}
               <Collapse in={showAdvanced} animateOpacity>

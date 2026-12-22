@@ -200,7 +200,10 @@ class TestS3ConnectionsAPI:
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
-    def test_contact_email_is_saved_updated_and_cleared(self, api_client: APIClient) -> None:
+    @patch("apps.s3.background.start")
+    def test_contact_email_is_saved_updated_and_cleared(
+        self, _start, api_client: APIClient
+    ) -> None:
         """The optional contact email round-trips; blank on edit clears it."""
         conn_id = api_client.post(
             "/api/s3/connections",
@@ -228,6 +231,31 @@ class TestS3ConnectionsAPI:
         # ...while an explicit blank clears it (falling back to the server default).
         api_client.put(f"/api/s3/connections/{conn_id}", {"contactEmail": ""}, format="json")
         assert contact_email() == ""
+
+    @patch("apps.s3.background.start")
+    def test_organisation_name_is_saved_updated_and_cleared(
+        self, _start, api_client: APIClient
+    ) -> None:
+        conn_id = api_client.post(
+            "/api/s3/connections",
+            {
+                "name": "Test MinIO",
+                "endpoint": "localhost:9000",
+                "bucket": "test-bucket",
+                "organisationName": " Example Org ",
+            },
+            format="json",
+        ).json()["id"]
+
+        def organisation_name():
+            detail = api_client.get(f"/api/s3/connections/{conn_id}").json()
+            return detail["connection"]["organisationName"]
+
+        assert organisation_name() == "Example Org"
+        api_client.put(f"/api/s3/connections/{conn_id}", {"name": "Renamed"}, format="json")
+        assert organisation_name() == "Example Org"
+        api_client.put(f"/api/s3/connections/{conn_id}", {"organisationName": ""}, format="json")
+        assert organisation_name() == ""
 
     def test_invalid_contact_email_is_rejected(self, api_client: APIClient) -> None:
         payload = {"name": "Test MinIO", "endpoint": "localhost:9000", "bucket": "b"}

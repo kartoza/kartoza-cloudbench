@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   createS3Connection: vi.fn(),
   updateS3Connection: vi.fn(),
   testS3ConnectionDirect: vi.fn(),
+  getDefaultOrganisationName: vi.fn(),
 }))
 vi.mock('../../api', () => api)
 
@@ -46,6 +47,7 @@ describe('S3ConnectionDialog', () => {
     Object.values(api).forEach((fn) => fn.mockReset())
     api.createS3Connection.mockResolvedValue({ id: 'new' })
     api.updateS3Connection.mockResolvedValue(undefined)
+    api.getDefaultOrganisationName.mockResolvedValue('Kartoza')
   })
 
   it('only adds a connection once a test has passed', async () => {

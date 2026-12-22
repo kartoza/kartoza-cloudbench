@@ -36,6 +36,7 @@ from .cng_lite import (
     check_target,
     finish_job,
     host_contact_email,
+    host_name,
     job_directory,
     request_json,
     sources_directory_key,
@@ -537,7 +538,7 @@ def _publish_metadata(s3_client, *, job, owner, folder, tiles, vrt, visual, thum
         provider_name=_provider_name(owner),
         host=portolan.host_provider(
             s3_client.bucket_url,
-            name=settings.PORTOLAN_HOST_NAME,
+            name=host_name(job.connection_id),
             email=host_contact_email(job.connection_id),
         ),
         tiles=tiles,

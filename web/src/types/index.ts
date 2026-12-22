@@ -543,6 +543,8 @@ export interface S3Connection {
   // Published as the host contact in this bucket's Portolan catalog; blank
   // means the server-wide default (PORTOLAN_HOST_EMAIL).
   contactEmail?: string
+  // Published as the host name; blank means the server-wide default.
+  organisationName?: string
 }
 
 export interface S3ConnectionCreate {
@@ -555,6 +557,7 @@ export interface S3ConnectionCreate {
   useSSL: boolean
   pathStyle: boolean
   contactEmail?: string
+  organisationName?: string
 }
 
 // Testing an edited connection may omit the keys; the backend then uses the

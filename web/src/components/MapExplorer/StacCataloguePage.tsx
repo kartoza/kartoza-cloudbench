@@ -28,6 +28,7 @@ import { getConnections } from '../../api/connection'
 import { getWorkspaces } from '../../api/workspace'
 import { getLayers } from '../../api/layer'
 import LayerStylesPopover from './LayerStylesPopover'
+import CollectionFileDialog, { type CollectionFileTarget } from './CollectionFileDialog'
 
 // A layer "Open on map" shows in Map Explorer (a GeoPackage opens several).
 export interface MapTarget {
@@ -66,6 +67,7 @@ interface CatalogueItem {
   // Why "Open on map" is disabled, when it is.
   noMapReason?: string
   styleTarget?: StyleTarget
+  collectionTarget?: CollectionFileTarget
   onBrowse?: () => void
   downloadHref?: string
   downloadOnClick?: () => void
@@ -144,7 +146,18 @@ function layerTarget(connection: CatalogueConnection, layer: CatalogueLayerEntry
   }
 }
 
-function layerItem(connection: CatalogueConnection, layer: CatalogueLayerEntry): CatalogueItem {
+// Only a bucket with a catalog has collection.json files.
+function collectionTarget(connection: CatalogueConnection, folder: string): CollectionFileTarget | undefined {
+  if (!connection.fromCatalog) return undefined
+  return { connectionId: connection.connectionId, key: `${folder}/collection.json` }
+}
+
+function layerItem(
+  connection: CatalogueConnection,
+  layer: CatalogueLayerEntry,
+  // A raster dataset's tile is a STAC item: its collection is the dataset's.
+  collectionFolder: string | null = layer.folder
+): CatalogueItem {
   const isVector = layer.format === 'pmtiles'
   return {
     id: `s3-${connection.connectionId}-${layer.key}`,
@@ -159,6 +172,7 @@ function layerItem(connection: CatalogueConnection, layer: CatalogueLayerEntry):
       layer.format === 'copc'
         ? undefined
         : { connectionId: connection.connectionId, key: layer.key, name: layer.name, format: layer.format },
+    collectionTarget: collectionFolder === null ? undefined : collectionTarget(connection, collectionFolder),
     downloadOnClick: downloadFrom(connection.connectionId, layer.key),
   }
 }
@@ -184,6 +198,8 @@ function groupItem(
     mapTargets: groupTargets(connection, group),
     noMapReason: tooManyTiles(group) ? TOO_MANY_TILES : undefined,
     onBrowse: () => onBrowse({ connection, group }),
+    // A GeoPackage is a sub-catalog; its layers have the collections.
+    collectionTarget: group.dataset ? collectionTarget(connection, group.folder) : undefined,
     // The original upload, kept as the layers' source asset.
     downloadOnClick: group.sourceKey ? downloadFrom(connection.connectionId, group.sourceKey) : undefined,
   }
@@ -325,6 +341,7 @@ const BADGE_COLORS: Record<string, string> = { GeoPackage: 'purple', 'Raster dat
 function CatalogueCard({ item, onOpenOnMap }: { item: CatalogueItem; onOpenOnMap: (targets: MapTarget[]) => void }) {
   const mapTargets = item.mapTargets ?? []
   const openLabel = item.onBrowse ? 'Open all on map' : 'Open on map'
+  const [viewing, setViewing] = useState<CollectionFileTarget | null>(null)
   return (
     <VStack align="stretch" spacing={2} p={3} borderWidth="1px" borderRadius="md" bg="white">
       {item.hasThumbnail &&
@@ -373,6 +390,11 @@ function CatalogueCard({ item, onOpenOnMap }: { item: CatalogueItem; onOpenOnMap
           )}
         </HStack>
         <HStack spacing={3}>
+          {item.collectionTarget && (
+            <ChakraLink fontSize="sm" color="gray.500" onClick={() => setViewing(item.collectionTarget!)}>
+              collection.json
+            </ChakraLink>
+          )}
           {item.styleTarget && (
             <LayerStylesPopover
               connectionId={item.styleTarget.connectionId}
@@ -394,6 +416,7 @@ function CatalogueCard({ item, onOpenOnMap }: { item: CatalogueItem; onOpenOnMap
           )}
         </HStack>
       </HStack>
+      <CollectionFileDialog target={viewing} onClose={() => setViewing(null)} />
     </VStack>
   )
 }
@@ -484,7 +507,9 @@ export default function StacCataloguePage({ onOpenOnMap }: StacCataloguePageProp
               </Tooltip>
             </HStack>
             <CatalogueGrid
-              items={browsed.group.layers.slice(0, shown).map((layer) => layerItem(browsed.connection, layer))}
+              items={browsed.group.layers
+                .slice(0, shown)
+                .map((layer) => layerItem(browsed.connection, layer, browsed.group.dataset ? null : layer.folder))}
               onOpenOnMap={onOpenOnMap}
             />
             {browsed.group.layers.length > shown && (

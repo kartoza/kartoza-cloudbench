@@ -174,13 +174,28 @@ def _publish_source(job, s3_client, catalog_folder, source_client=None):
     }
 
 
-def host_contact_email(connection_id):
-    """The Portolan `host` contact: the connection's own, else the server default."""
+def _connection_or_none(connection_id):
     try:
-        connection = S3Connection.objects.filter(pk=connection_id).first()
+        return S3Connection.objects.filter(pk=connection_id).first()
     except (ValueError, ValidationError):
-        connection = None
-    return (connection.contact_email if connection else "") or settings.PORTOLAN_HOST_EMAIL
+        return None
+
+
+def host_name(connection_id):
+    """The Portolan `host` name: the connection's organisation, else the server default."""
+    connection = _connection_or_none(connection_id)
+    return (connection.organisation_name if connection else "") or settings.PORTOLAN_HOST_NAME
+
+
+def host_contact_email(connection_id):
+    """The Portolan `host` contact: the connection's own, else the server default.
+
+    A connection with its own organisation name never gets the server's email.
+    """
+    connection = _connection_or_none(connection_id)
+    if connection and (connection.contact_email or connection.organisation_name):
+        return connection.contact_email
+    return settings.PORTOLAN_HOST_EMAIL
 
 
 def cng_lite_headers():
@@ -944,6 +959,7 @@ class CNGProcessingClient:
             )
         provider_name = _provider_name(self.owner)
         host_email = host_contact_email(job.connection_id)
+        organisation = host_name(job.connection_id)
 
         output_keys = []
         output_size = 0
@@ -993,7 +1009,7 @@ class CNGProcessingClient:
                 source_name=job.source_name,
                 info=info,
                 table_info=table_info,
-                host_name=settings.PORTOLAN_HOST_NAME,
+                host_name=organisation,
                 host_email=host_email,
                 catalog_folder=catalog_folder,
                 catalog_title=catalog_title,

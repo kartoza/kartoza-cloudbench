@@ -49,7 +49,7 @@ from django.conf import settings
 
 from . import mosaic, portolan, portolan_mosaic
 from .client import get_s3_client
-from .cng_lite import _provider_name, host_contact_email
+from .cng_lite import _provider_name, host_contact_email, host_name
 from .models import CngLiteJob, CngLiteJobStatus
 
 logger = logging.getLogger(__name__)
@@ -742,7 +742,7 @@ def publish(batch, report=None):
         provider_name=_provider_name(owner),
         host=portolan.host_provider(
             s3_client.bucket_url,
-            name=settings.PORTOLAN_HOST_NAME,
+            name=host_name(batch.connection_id),
             email=host_contact_email(batch.connection_id),
         ),
         layers=covered,
@@ -917,7 +917,7 @@ def publish_raster_dataset(batch, report=None):
 
     host = portolan.host_provider(
         s3_client.bucket_url,
-        name=settings.PORTOLAN_HOST_NAME,
+        name=host_name(batch.connection_id),
         email=host_contact_email(batch.connection_id),
     )
     collection = portolan_mosaic.build_collection_json(

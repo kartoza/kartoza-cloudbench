@@ -24,6 +24,13 @@ export async function getS3Connections(): Promise<S3Connection[]> {
   return handleResponse<S3Connection[]>(response)
 }
 
+// The server's PORTOLAN_HOST_NAME, used by connections without their own.
+export async function getDefaultOrganisationName(): Promise<string> {
+  const response = await fetch(`${API_BASE}/settings/`)
+  const data = await handleResponse<{ defaultOrganisationName: string }>(response)
+  return data.defaultOrganisationName
+}
+
 export async function getS3Connection(id: string): Promise<S3Connection> {
   const response = await fetch(`${API_BASE}/s3/connections/${id}`)
   const data = await handleResponse<{ connection: S3Connection }>(response)

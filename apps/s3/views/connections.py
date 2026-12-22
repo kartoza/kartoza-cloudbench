@@ -6,6 +6,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .. import background, host_details
 from ..client import S3Client, S3ClientManager, get_s3_client
 from ..models import S3Connection
 
@@ -28,6 +29,10 @@ def _clean_contact_email(value):
     except ValidationError:
         return None
     return email
+
+
+def _clean_organisation_name(value):
+    return str(value or "").strip()[:255]
 
 
 # The settings that decide whether a connection can reach its bucket.
@@ -89,6 +94,7 @@ class S3ConnectionListView(APIView):
                     "useSSL": c.use_ssl,
                     "pathStyle": c.path_style,
                     "contactEmail": c.contact_email,
+                    "organisationName": c.organisation_name,
                 }
                 for c in connections
             ]
@@ -120,6 +126,7 @@ class S3ConnectionListView(APIView):
             use_ssl=data.get("useSSL", True),
             path_style=data.get("pathStyle", True),
             contact_email=contact_email,
+            organisation_name=_clean_organisation_name(data.get("organisationName")),
         )
         unreachable = _unreachable_response(conn)
         if unreachable:
@@ -208,6 +215,7 @@ class S3ConnectionDetailView(APIView):
                     "useSSL": conn.use_ssl,
                     "pathStyle": conn.path_style,
                     "contactEmail": conn.contact_email,
+                    "organisationName": conn.organisation_name,
                 }
             }
         )
@@ -223,6 +231,7 @@ class S3ConnectionDetailView(APIView):
 
         data = request.data
         saved = {field: getattr(conn, field) for field in _CONNECTIVITY_FIELDS}
+        host_before = (conn.organisation_name, conn.contact_email)
         conn.name = data.get("name", conn.name)
         conn.endpoint = data.get("endpoint", conn.endpoint)
         if data.get("bucket", "").strip():
@@ -246,7 +255,9 @@ class S3ConnectionDetailView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             conn.contact_email = contact_email
-        # Renaming, or a new contact email, needs no re-test.
+        if "organisationName" in data:
+            conn.organisation_name = _clean_organisation_name(data["organisationName"])
+        # Renaming, or new host details, needs no re-test.
         if any(getattr(conn, field) != value for field, value in saved.items()):
             unreachable = _unreachable_response(conn)
             if unreachable:
@@ -255,6 +266,9 @@ class S3ConnectionDetailView(APIView):
 
         # Clear cached client
         S3ClientManager().remove_client(conn_id, request.user)
+
+        if (conn.organisation_name, conn.contact_email) != host_before:
+            background.start(host_details.update_collections, str(conn.id))
 
         return Response({"status": "updated"})
 
