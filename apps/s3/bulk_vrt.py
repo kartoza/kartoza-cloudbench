@@ -283,10 +283,26 @@ def _pixels_read(header, factor):
     return min(w * h for w, h in levels if w * factor >= width)
 
 
-def _source_path(s3_client, key):
-    """How GDAL reads `key` from the bucket to build the overview: a presigned /vsicurl/ URL."""
-    url = s3_client.generate_presigned_url(key, expiration=OVERVIEW_URL_EXPIRY)
+def _source_path(s3_client, key, expiry=OVERVIEW_URL_EXPIRY):
+    """How GDAL reads `key` from the bucket: a presigned /vsicurl/ URL."""
+    url = s3_client.generate_presigned_url(key, expiration=expiry)
     return f"/vsicurl/{url}"
+
+
+def remote_vrt(s3_client, vrt_body, vrt_key, expiry=OVERVIEW_URL_EXPIRY):
+    """The VRT `vrt_body` (at `vrt_key`), its relative paths made presigned /vsicurl/ URLs.
+
+    So it opens anywhere - here, or on CloudNativeGIS - without the
+    bucket's credentials, for `expiry` seconds.
+    """
+    root = ET.fromstring(vrt_body)
+    base = posixpath.dirname(vrt_key)
+    for source in root.iter("SourceFilename"):
+        if source.get("relativeToVRT") == "1":
+            key = posixpath.normpath(posixpath.join(base, source.text or ""))
+            source.text = _source_path(s3_client, key, expiry)
+            source.set("relativeToVRT", "0")
+    return ET.tostring(root)
 
 
 def _gdal_env(source_count):
@@ -330,15 +346,8 @@ def build_overview(s3_client, vrt_body, vrt_key, headers, workdir):
             read,
         )
         return None
-    # The same VRT, its relative tile paths made remote ones.
-    base = posixpath.dirname(vrt_key)
-    for source in root.iter("SourceFilename"):
-        if source.get("relativeToVRT") == "1":
-            key = posixpath.normpath(posixpath.join(base, source.text or ""))
-            source.text = _source_path(s3_client, key)
-            source.set("relativeToVRT", "0")
     remote = workdir / "remote.vrt"
-    remote.write_bytes(ET.tostring(root))
+    remote.write_bytes(remote_vrt(s3_client, vrt_body, vrt_key))
     output = workdir / "overview.tif"
     command = [
         "gdal_translate",

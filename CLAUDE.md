@@ -114,6 +114,19 @@ holds `background.exclusive(id)` first and checks it's still active, so a
 waiting task and the resume never run one job twice. Run one worker only.
 Tests patch `apps.s3.background.threading.Thread`.
 
+PMTiles of a raster dataset (`apps/s3/bulk_pmtiles.py`): a bulk upload asked
+for them (`pmtiles_options`: colour ramp, zooms, WebP/PNG) gets them once its
+dataset is built, as one more coordinator step (`step`, never waiting; state
+in `batch.pmtiles`). CloudBench sends CloudNativeGIS's
+`/api/v1/raster-pmtiles` the dataset's VRT with presigned sources
+(`bulk_vrt.remote_vrt`) and presigned part URLs of a multipart upload it
+started for `<dataset>/<dataset>.pmtiles`; it polls the job (no callback),
+completes the upload, checks it and lists it as the collection's `pmtiles`
+asset. On demand it runs on one of the batch's servers, which
+`bulk_servers.release_idle` keeps for it once the layers are done (or a new
+one); cancelling the batch aborts the upload. The admin's "Draw PMTiles
+again" redraws them; retrying failed layers draws them again too.
+
 Timeouts on the on-demand server's start/delete are GeoHosting's job, not
 CloudBench's: CloudBench polls until GeoHosting says ready/failed/deleted.
 

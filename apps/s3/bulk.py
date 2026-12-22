@@ -12,7 +12,17 @@ from django.conf import settings
 from django.db import close_old_connections
 from django.utils import timezone
 
-from . import background, bulk_servers, bulk_vrt, cng_callback, cog, copc, pmtiles, portolan
+from . import (
+    background,
+    bulk_pmtiles,
+    bulk_servers,
+    bulk_vrt,
+    cng_callback,
+    cog,
+    copc,
+    pmtiles,
+    portolan,
+)
 from .client import get_s3_client
 from .cng_lite import (
     TargetExists,
@@ -326,6 +336,7 @@ def start_batch(
     server_type_id=None,
     auto_destroy=True,
     start_after="",
+    pmtiles_options=None,
 ):
     """Start converting the chosen `files` (keys) of folder `prefix`, `concurrency` at a time.
 
@@ -384,6 +395,13 @@ def start_batch(
             raster_count and bulk_vrt.existing_dataset(s3_client, destination_prefix.rstrip("/"))
         )
     )
+    if pmtiles_options is not None:
+        pmtiles_options = bulk_pmtiles.options(pmtiles_options)
+        if not forms_dataset:
+            raise ValueError(
+                "PMTiles are drawn from a raster dataset: choose two or more GeoTIFFs "
+                "going into one folder."
+            )
     if forms_dataset:
         create_vrt = False
     elif create_vrt:
@@ -411,6 +429,8 @@ def start_batch(
         vrt_name=vrt_name.strip() if create_vrt else "",
         vrt={"state": bulk_vrt.PENDING} if create_vrt else {},
         raster_dataset={"state": bulk_vrt.PENDING} if forms_dataset else {},
+        pmtiles_options=pmtiles_options or {},
+        pmtiles={"state": bulk_pmtiles.PENDING} if pmtiles_options else {},
     )
     skipped = []
     for entry in chosen:
@@ -532,6 +552,8 @@ def step_batch(batch_id):
     if batch.status == CngLiteBatch.Status.RUNNING:
         _publish_raster_dataset(batch)
         _publish_vrt(batch)
+    if bulk_pmtiles.step(batch):
+        return True
     if batch.on_demand and bulk_servers.stopping(batch):
         return True
     _finish_batch(batch)
@@ -778,6 +800,32 @@ def _requeue_and_run(batch, jobs):
         # The layers queued again belong in the VRT/dataset too: build it again.
         vrt={"state": bulk_vrt.PENDING} if batch.create_vrt else {},
         raster_dataset={"state": bulk_vrt.PENDING} if batch.raster_dataset else {},
+        pmtiles={"state": bulk_pmtiles.PENDING} if batch.pmtiles_options else {},
+        updated_at=timezone.now(),
+    )
+    batch.refresh_from_db()
+    _start_coordinator(batch.pk)
+    return batch
+
+
+def redraw_pmtiles(batch):
+    """Draw a finished batch's PMTiles again, from its raster dataset as it is now.
+
+    Its coordinator runs once more, for them only (on demand, starting a
+    server for them). Raises ValueError if it has none to draw, is running,
+    its dataset isn't built, or another bulk upload of its owner is running.
+    """
+    if not batch.pmtiles_options:
+        raise ValueError("It wasn't asked for PMTiles.")
+    if batch.is_active:
+        raise ValueError("That bulk upload is still running.")
+    if (batch.raster_dataset or {}).get("state") != bulk_vrt.DONE:
+        raise ValueError("Its raster dataset isn't built.")
+    _check_nothing_else_running(batch)
+    CngLiteBatch.objects.filter(pk=batch.pk).update(
+        status=CngLiteBatch.Status.RUNNING,
+        completed_at=None,
+        pmtiles={"state": bulk_pmtiles.PENDING},
         updated_at=timezone.now(),
     )
     batch.refresh_from_db()

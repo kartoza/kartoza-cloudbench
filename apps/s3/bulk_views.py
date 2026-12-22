@@ -150,12 +150,14 @@ class S3BulkStartView(APIView):
         licenseUrl, destination: "beside" | "root" | "folder", destinationPrefix,
         onExists: "skip" | "replace" | "stop", recursive, sourceConnectionId,
         create3857, maxZError, createVrt, vrtName, serverTypeId, autoDestroy,
-        startAfter}. `startAfter` is the preview page's: the files are chosen from it.
+        startAfter, pmtiles}. `startAfter` is the preview page's: the files are chosen from it.
         `create3857` (default true) also produces each GeoTIFF's EPSG:3857
         reprojection, needed to view it in Map Explorer. `maxZError` stores
         floating-point GeoTIFFs with LERC within that tolerance (left out:
         lossless). `createVrt` also publishes
         a VRT collection `vrtName` of the converted GeoTIFFs (see apps.s3.bulk_vrt).
+        `pmtiles` ({colorRamp, steps, minZoom, maxZoom, format}) also draws the
+        raster dataset as PMTiles (see apps.s3.bulk_pmtiles).
         On demand, `concurrency` is the number of servers started, as `serverTypeId`
         (required), deleted when done unless `autoDestroy` is "false".
         The layers go into the URL's connection, from a folder of
@@ -194,6 +196,7 @@ class S3BulkStartView(APIView):
                 server_type_id=_requested_server_type_id(data),
                 auto_destroy=_requested_auto_destroy(data),
                 start_after=str(data.get("startAfter") or ""),
+                pmtiles_options=data.get("pmtiles") or None,
                 **_destination(data),
             )
         except ValueError as exc:

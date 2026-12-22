@@ -30,6 +30,7 @@ import uuid
 from apps.core.geohosting import GeoHostingClient, GeoHostingError
 from apps.core.retry import retry_if_locked
 
+from .bulk_vrt import BUILDING, PENDING
 from .models import ACTIVE_CNG_LITE_JOB_STATUSES, CngLiteBatch, CngLiteJob, CngLiteServer
 
 logger = logging.getLogger(__name__)
@@ -149,12 +150,21 @@ def _start(batch):
 
 
 def _busy_ids(batch):
-    """The pks of the batch's servers a layer is running on."""
-    return set(
+    """The pks of the batch's servers a layer - or its PMTiles - is running on."""
+    busy = set(
         CngLiteJob.objects.filter(
             instance_server__batch=batch, status__in=ACTIVE_CNG_LITE_JOB_STATUSES
         ).values_list("instance_server_id", flat=True)
     )
+    pmtiles = batch.pmtiles or {}
+    if pmtiles.get("state") == BUILDING and pmtiles.get("server"):
+        busy.add(pmtiles["server"])
+    return busy
+
+
+def _wants_one_for_pmtiles(batch):
+    """Whether the batch still has PMTiles to draw (see apps.s3.bulk_pmtiles)."""
+    return bool(batch.pmtiles_options) and (batch.pmtiles or {}).get("state") == PENDING
 
 
 def free(batch):
@@ -187,11 +197,25 @@ def release_idle(batch):
     For when no layer is waiting for a server any more: whatever isn't busy
     now isn't needed, and is billed until it's gone. A server being started
     goes too. Those the user wants kept (not auto_destroy) are left running.
+    A batch with PMTiles still to draw keeps one, ready ones first, once
+    nothing else is busy and none of those kept is ready - for them.
     """
     busy = _busy_ids(batch)
-    for server in batch.servers.filter(status__in=CngLiteServer.RUNNING, auto_destroy=True):
-        if server.pk not in busy:
-            _delete(server)
+    keep = (
+        not busy
+        and _wants_one_for_pmtiles(batch)
+        and not batch.servers.filter(status=Status.READY, auto_destroy=False).exists()
+    )
+    idle = sorted(
+        (
+            server
+            for server in batch.servers.filter(status__in=CngLiteServer.RUNNING, auto_destroy=True)
+            if server.pk not in busy
+        ),
+        key=lambda server: (server.status != Status.READY, server.created_at),
+    )
+    for server in idle[1:] if keep else idle:
+        _delete(server)
 
 
 def _delete(server):

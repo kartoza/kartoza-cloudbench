@@ -246,7 +246,7 @@ class CngLiteServerAdmin(admin.ModelAdmin):
 class CngLiteBatchAdmin(admin.ModelAdmin):
     """Bulk uploads (read-only), with their raster dataset or VRT to rebuild."""
 
-    actions = ["rebuild_vrt", "rebuild_vrt_force"]
+    actions = ["rebuild_vrt", "rebuild_vrt_force", "redraw_pmtiles"]
     list_display = [
         "id",
         "owner",
@@ -254,6 +254,7 @@ class CngLiteBatchAdmin(admin.ModelAdmin):
         "source_prefix",
         "destination_prefix",
         "build",
+        "pmtiles_state",
         "created_at",
         "completed_at",
     ]
@@ -273,6 +274,12 @@ class CngLiteBatchAdmin(admin.ModelAdmin):
             return "-"
         kind = "Dataset" if obj.raster_dataset else "VRT"
         return f"{kind} {build.get('state')}: {build.get('message', '')}".rstrip(": ")
+
+    @admin.display(description="PMTiles")
+    def pmtiles_state(self, obj: CngLiteBatch) -> str:
+        if not obj.pmtiles:
+            return "-"
+        return f"{obj.pmtiles.get('state')}: {obj.pmtiles.get('message', '')}".rstrip(": ")
 
     def _rebuild(self, request, queryset, force):
         started = 0
@@ -298,3 +305,21 @@ class CngLiteBatchAdmin(admin.ModelAdmin):
     @admin.action(description="Rebuild dataset / VRT, even if stuck building")
     def rebuild_vrt_force(self, request, queryset):
         self._rebuild(request, queryset, force=True)
+
+    @admin.action(description="Draw PMTiles again")
+    def redraw_pmtiles(self, request, queryset):
+        started = 0
+        for batch in queryset:
+            try:
+                bulk.redraw_pmtiles(batch)
+            except ValueError as exc:
+                self.message_user(request, f"{batch.id}: {exc}", level=messages.ERROR)
+            else:
+                started += 1
+        if started:
+            self.message_user(
+                request,
+                f"Drawing the PMTiles of {started} bulk upload(s) again: "
+                "reload this page to see how it goes.",
+                level=messages.SUCCESS,
+            )

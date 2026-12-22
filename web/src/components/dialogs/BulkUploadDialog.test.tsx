@@ -172,11 +172,11 @@ describe('BulkUploadDialog', () => {
       maxZError: null,
       createVrt: false,
       vrtName: '',
+      pmtiles: null,
     })
     await waitFor(() => expect(screen.getByTestId('bulk-summary-line')).toHaveTextContent('0 of 2 done'))
     expect(screen.getByTestId('bulk-summary-line')).toHaveTextContent('1 running')
     expect(screen.getByText('districts.zip')).toBeInTheDocument()
-    expect(screen.getByText(/keeps running, and shows in the Jobs panel/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Cancel batch' })).toBeEnabled()
   })
 

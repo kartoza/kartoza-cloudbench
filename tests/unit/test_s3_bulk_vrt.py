@@ -731,7 +731,7 @@ def overviews(settings, s3, tmp_path):
     settings.RASTER_OVERVIEW_MAX_SIZE = 64
     remote = tmp_path / "remote"
 
-    def source_path(_s3_client, key):
+    def source_path(_s3_client, key, _expiry=None):
         path = remote / key
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(s3.objects[key])
