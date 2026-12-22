@@ -167,23 +167,28 @@ def record_checksums(client, folder: str) -> dict[str, Any]:
     return verify_layer(client, folder)
 
 
-def _current_providers(providers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _current_providers(providers: list[dict[str, Any]], host_name: str) -> list[dict[str, Any]]:
     """`providers` as publishing writes them now (see portolan.providers).
 
-    The hosting organisation (settings.PORTOLAN_HOST_NAME) is the producer
+    The hosting organisation (`host_name`) is the producer
     too, and whoever else was listed - the uploader - its processor.
     """
     host = next((p for p in providers if "host" in p.get("roles", [])), None)
     if host is None:
         return providers
-    host = {**host, "name": settings.PORTOLAN_HOST_NAME}
-    uploader = next((p.get("name") for p in providers if p is not host and p.get("name")), None)
+    uploader = next(
+        (p.get("name") for p in providers if "host" not in p.get("roles", []) and p.get("name")),
+        None,
+    )
+    host = {**host, "name": host_name}
     if uploader is None or uploader == host["name"]:
         return [{**host, "roles": ["producer", "host"]}]
     return portolan.providers(host, uploader)
 
 
-def repair_metadata(client, folder: str, dry_run: bool = False) -> list[str] | None:
+def repair_metadata(
+    client, folder: str, dry_run: bool = False, host_name: str = ""
+) -> list[str] | None:
     """Bring a published layer's collection.json up to what publishing writes now."""
     key = f"{folder}/collection.json"
     try:
@@ -193,7 +198,7 @@ def repair_metadata(client, folder: str, dry_run: bool = False) -> list[str] | N
     changes = []
 
     providers = collection.get("providers") or []
-    current = _current_providers(providers)
+    current = _current_providers(providers, host_name or settings.PORTOLAN_HOST_NAME)
     if current != providers:
         collection["providers"] = current
         changes.append("providers")

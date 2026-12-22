@@ -32,8 +32,10 @@ class S3Connection(models.Model):
     region = models.CharField(max_length=100, blank=True, default="")
     use_ssl = models.BooleanField(default=True)
     path_style = models.BooleanField(default=True)
-    # Contact for this bucket's published data: the `host` provider email in
-    # its Portolan collections. Blank falls back to settings.PORTOLAN_HOST_EMAIL.
+    # The `host` provider of this bucket's Portolan collections. A blank name
+    # falls back to settings.PORTOLAN_HOST_NAME; a blank email to
+    # settings.PORTOLAN_HOST_EMAIL, unless the bucket names its own organisation.
+    organisation_name = models.CharField(max_length=255, blank=True, default="")
     contact_email = models.EmailField(blank=True, default="")
     is_active = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)

@@ -2,8 +2,8 @@
 
 Rewrites each layer's collection.json where it differs from what a layer
 published today would carry (see portolan_verify.repair_metadata): the
-providers - the hosting organisation (PORTOLAN_HOST_NAME) as producer
-too, the uploader as processor - and the style's file:size/file:checksum.
+providers - the hosting organisation (the connection's, else
+PORTOLAN_HOST_NAME) as producer too, the uploader as processor - and the style's file:size/file:checksum.
 Data files are never touched: a layer whose GeoParquet isn't spatially
 ordered has to be converted again.
 
@@ -19,6 +19,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from apps.s3 import portolan, portolan_verify
 from apps.s3.client import get_s3_client
+from apps.s3.cng_lite import host_name
 from apps.s3.models import S3Connection
 
 
@@ -54,7 +55,9 @@ class Command(BaseCommand):
             changed = False
             for layer_folder in folders:
                 label = f"{conn.name}/{layer_folder}"
-                changes = portolan_verify.repair_metadata(client, layer_folder, dry_run)
+                changes = portolan_verify.repair_metadata(
+                    client, layer_folder, dry_run, host_name=host_name(conn.id)
+                )
                 if changes is None:
                     self.stderr.write(f"UNREADABLE {label}: collection.json is missing or invalid")
                     unreadable += 1
