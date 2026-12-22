@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 
 from apps.s3 import cng_lite, portolan
 from apps.s3.cog import (
+    CONVERTER,
     assets_for,
     output_key,
     prepare_tiff,
@@ -78,6 +79,20 @@ def test_plan_layers_omits_visual_when_the_batch_turned_3857_off():
     assert [a["role"] for a in layer["assets"]] == ["data", "thumbnail"]
 
 
+def test_the_payload_asks_for_lerc_with_the_batchs_tolerance():
+    job = Mock(layers=None, batch_id="b1")
+    job.batch.create_3857 = True
+    job.batch.max_z_error = 0.01
+    assert CONVERTER.payload(job)["maxZError"] == 0.01
+
+
+def test_the_payload_keeps_cogs_lossless_without_a_tolerance():
+    batch_job = Mock(layers=None, batch_id="b1")
+    batch_job.batch.max_z_error = None
+    assert "maxZError" not in CONVERTER.payload(batch_job)
+    assert "maxZError" not in CONVERTER.payload(Mock(layers=None, batch_id=None))
+
+
 def test_plan_layers_names_a_geopackages_rasters_after_their_tables():
     job = Mock(source_name="data.gpkg", layers=["roads", "rivers"])
     layers = cng_lite.plan_layers(job, job.layers, assets_for)
@@ -113,7 +128,7 @@ def test_upload_starts_cog_conversion(settings, tmp_path, owner, connection):
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
         patch("apps.s3.views.upload.get_s3_client", get_client),
-        patch("apps.s3.cog.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}  # target folder is new
@@ -145,7 +160,7 @@ def test_upload_accepts_chosen_license(settings, tmp_path, owner, connection):
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
         patch("apps.s3.views.upload.get_s3_client", get_client),
-        patch("apps.s3.cog.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}  # target folder is new
@@ -186,7 +201,7 @@ def test_upload_records_license_url(
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
         patch("apps.s3.views.upload.get_s3_client", get_client),
-        patch("apps.s3.cog.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}  # target folder is new
@@ -256,7 +271,7 @@ def cog_job(settings, tmp_path, owner, connection):
     settings.CLOUDNATIVEGIS_URL = "http://cloudnativegis"
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
-        patch("apps.s3.cog.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}  # target folder is new
@@ -381,7 +396,7 @@ def test_geopackage_upload_streams_straight_to_s3(settings, tmp_path, owner, con
     settings.CLOUDNATIVEGIS_URL = "http://cloudnativegis"
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
-        patch("apps.s3.cog.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}
@@ -438,7 +453,7 @@ def test_start_geopackage_cog_conversion_reassigns_job_kind(
     raster_tables = job.inspection["rasterTables"]
     # The staging directory from inspect_geopackage (kind="pmtiles") exists...
     assert (Path(settings.UPLOAD_TEMP_DIR) / "pmtiles" / str(job.id)).exists()
-    with patch("apps.s3.cog.threading.Thread"):
+    with patch("apps.s3.background.threading.Thread"):
         started = start_geopackage_cog_conversion(
             job.id, owner, [table["name"] for table in raster_tables]
         )
@@ -462,7 +477,7 @@ def test_geopackage_convert_endpoint_routes_by_format(raster_gpkg_inspect_job, s
     raster_tables = job.inspection["rasterTables"]
     api = APIClient()
     api.force_authenticate(user=owner)
-    with patch("apps.s3.cog.threading.Thread"):
+    with patch("apps.s3.background.threading.Thread"):
         response = api.post(
             f"/api/s3/gpkg/convert/{job.id}",
             {"layers": [table["name"] for table in raster_tables], "format": "cog"},

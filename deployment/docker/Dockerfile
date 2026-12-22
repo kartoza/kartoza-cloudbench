@@ -12,7 +12,7 @@ COPY deployment/maputnik-patches/cloudbench.patch /tmp/cloudbench.patch
 RUN git apply /tmp/cloudbench.patch
 RUN npm install && npm run build
 
-FROM python:3.12-slim-bookworm AS prod
+FROM python:3.12-slim-trixie AS prod
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -25,8 +25,6 @@ RUN apt-get update && \
         curl \
         ca-certificates \
         gdal-bin \
-        libgdal-dev \
-        python3-gdal \
         postgis && \
     curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
     apt-get install -y --no-install-recommends nodejs && \

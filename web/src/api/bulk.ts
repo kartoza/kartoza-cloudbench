@@ -28,6 +28,9 @@ export interface BulkPreview {
   limits: {
     // The most conversions that may run at once (N).
     maxConcurrency: number
+    // The most files of a folder listed, and so convertible in one batch
+    // (CLOUDNATIVEGIS_BULK_MAX_FILES).
+    maxFiles: number
     // On-demand servers aren't supported by bulk upload yet.
     onDemand: boolean
   }
@@ -57,6 +60,8 @@ export interface BulkOptions {
   // Also produce each GeoTIFF's EPSG:3857 reprojection, needed to view it in Map
   // Explorer. On by default; off saves conversion time for tifs that don't need that.
   create3857?: boolean
+  // Store floating-point GeoTIFFs with LERC, each value within this of the original; null = lossless.
+  maxZError?: number | null
   // Also publish a VRT collection `vrtName` of the converted GeoTIFFs (two or more).
   createVrt?: boolean
   vrtName?: string
@@ -64,6 +69,8 @@ export interface BulkOptions {
   // them at most - and whether they are deleted once the batch doesn't need them.
   serverTypeId?: number
   autoDestroy?: boolean
+  // The preview page the files were chosen from: the folder's files after this key.
+  startAfter?: string
 }
 
 export type BulkJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped'
@@ -101,7 +108,20 @@ export interface BulkServers {
 
 export type BulkBatchStatus = 'running' | 'cancelling' | 'completed' | 'partial' | 'failed' | 'cancelled'
 
-export interface BulkBatch {
+// A batch's layers summed up: how many are in each state (skipped ones included).
+export interface BulkCounts {
+  total: number
+  waiting: number
+  running: number
+  completed: number
+  failed: number
+  skipped: number
+  cancelled: number
+}
+
+// A batch summed up, as the list gives it - without its layers, which for a
+// batch of 1,000 would be a lot to poll every few seconds (getBulk has them).
+export interface BulkBatchSummary {
   id: string
   // Where the layers go.
   connectionId: string | null
@@ -112,12 +132,22 @@ export interface BulkBatch {
   status: BulkBatchStatus
   concurrency: number
   onExists: OnExists
+  maxZError?: number | null
   // Null when no VRT was asked for.
   vrt?: BulkVrt | null
+  // Null unless its GeoTIFFs make one dataset.
+  rasterDataset?: BulkVrt | null
   // Null without on-demand servers.
   servers?: BulkServers | null
   createdAt: string
   completedAt: string | null
+  counts: BulkCounts
+  // 0-100: the finished layers, plus the running ones' own progress.
+  progress: number
+}
+
+// A batch with each of its layers.
+export interface BulkBatch extends BulkBatchSummary {
   jobs: BulkJob[]
 }
 
@@ -126,7 +156,7 @@ export interface BulkFolder {
   name: string
 }
 
-export function isActiveBatch(batch: BulkBatch): boolean {
+export function isActiveBatch(batch: Pick<BulkBatchSummary, 'status'>): boolean {
   return batch.status === 'running' || batch.status === 'cancelling'
 }
 
@@ -152,12 +182,13 @@ export async function previewBulk(
   prefix: string,
   destination: BulkDestination = 'beside',
   destinationPrefix = '',
-  sourceConnectionId?: string
+  sourceConnectionId?: string,
+  startAfter = ''
 ): Promise<BulkPreview> {
   const response = await fetch(`${API_BASE}/s3/bulk/preview/${encodeURIComponent(connectionId)}`, {
     method: 'POST',
     headers: JSON_HEADERS,
-    body: JSON.stringify({ prefix, destination, destinationPrefix, sourceConnectionId }),
+    body: JSON.stringify({ prefix, destination, destinationPrefix, sourceConnectionId, startAfter }),
   })
   return handleResponse(response)
 }
@@ -176,8 +207,8 @@ export async function getBulk(batchId: string): Promise<BulkBatch> {
   return handleResponse(response)
 }
 
-// The running bulk uploads, and those finished in the last 24 h.
-export async function listBulk(): Promise<BulkBatch[]> {
+// The running bulk uploads, and those finished in the last 24 h - summed up.
+export async function listBulk(): Promise<BulkBatchSummary[]> {
   const response = await fetch(`${API_BASE}/s3/bulk`)
   return handleResponse(response)
 }

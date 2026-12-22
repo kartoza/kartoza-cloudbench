@@ -351,13 +351,21 @@ def run_with(conversion_job, s3, client, settings=None):
     updates = []
     real_update_job = cng_lite.update_job
 
+    real_claim_verifying = cng_lite.CNGProcessingClient._claim_verifying
+
     def record(job_id, **values):
         updates.append(values)
         real_update_job(job_id, **values)
 
+    def record_claim(self, **values):
+        # Done -> VERIFYING is saved by a claim of its own, not update_job.
+        updates.append(values)
+        real_claim_verifying(self, **values)
+
     with (
         patch("apps.s3.models.cng_lite_job.httpx.get", return_value=httpx.Response(200)),
         patch("apps.s3.cng_lite.update_job", side_effect=record),
+        patch.object(cng_lite.CNGProcessingClient, "_claim_verifying", record_claim),
         patch("apps.s3.cng_lite.httpx.Client", return_value=client),
         patch("apps.s3.cng_lite.get_s3_client", return_value=s3),
         patch("apps.s3.cng_lite.time.sleep"),

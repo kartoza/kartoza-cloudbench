@@ -6,6 +6,8 @@ Settings common to all environments (development, production, testing).
 import os
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
@@ -213,11 +215,36 @@ COOP_COEP_ENABLED = False
 # falling back to PORTOLAN_HOST_EMAIL — omitted when neither is set.
 PORTOLAN_HOST_NAME = os.environ.get("PORTOLAN_HOST_NAME") or "Kartoza"
 PORTOLAN_HOST_EMAIL = os.environ.get("PORTOLAN_HOST_EMAIL", "")
+# Who runs conversions, bulk uploads and the other background work:
+# "inline" - threads of the web process that started it; "worker" - the
+# worker container (manage.py run_worker), which the web process hands it
+# to through the database (apps.s3.background).
+CLOUDBENCH_BACKGROUND = os.environ.get("CLOUDBENCH_BACKGROUND", "inline").strip().lower()
+if CLOUDBENCH_BACKGROUND not in ("inline", "worker"):
+    raise ImproperlyConfigured('CLOUDBENCH_BACKGROUND must be "inline" or "worker".')
+# Seconds between the worker's looks for new work.
+CLOUDBENCH_WORKER_POLL_INTERVAL = max(
+    0.1, float(os.environ.get("CLOUDBENCH_WORKER_POLL_INTERVAL", "1"))
+)
 CLOUDNATIVEGIS_URL = os.environ.get("CLOUDNATIVEGIS_URL", "http://localhost:8000").rstrip("/")
 CLOUDNATIVEGIS_CONVERSION_TIMEOUT = max(
     1, int(os.environ.get("CLOUDNATIVEGIS_CONVERSION_TIMEOUT", "1800"))
 )
 CLOUDNATIVEGIS_POLL_INTERVAL = max(1, int(os.environ.get("CLOUDNATIVEGIS_POLL_INTERVAL", "5")))
+# CloudBench's own base URL as CloudNativeGIS can reach it (e.g.
+# https://cloudbench.example.com). Set, CloudNativeGIS calls back when a
+# conversion moves on - signed per job (see apps.s3.cng_callback) - instead
+# of CloudBench polling it from a thread until it's done. Empty: polling.
+CLOUDNATIVEGIS_CALLBACK_URL = os.environ.get("CLOUDNATIVEGIS_CALLBACK_URL", "").rstrip("/")
+# With callbacks: how long a conversion may go without hearing from
+# CloudNativeGIS (it reports progress every few seconds) before CloudBench
+# asks it once itself, in case a callback was lost.
+CLOUDNATIVEGIS_CALLBACK_RECONCILE_AFTER = max(
+    10, int(os.environ.get("CLOUDNATIVEGIS_CALLBACK_RECONCILE_AFTER", "120"))
+)
+# How old (seconds) a callback's signed timestamp may be: an older one -
+# replayed, say - is refused.
+CLOUDNATIVEGIS_CALLBACK_MAX_AGE = 300
 # The most conversions a bulk upload may run at once (see apps.s3.bulk).
 CLOUDNATIVEGIS_BULK_MAX_CONCURRENCY = max(
     1, int(os.environ.get("CLOUDNATIVEGIS_BULK_MAX_CONCURRENCY", "5"))
@@ -228,6 +255,10 @@ CLOUDNATIVEGIS_BULK_MAX_CONCURRENCY = max(
 CLOUDNATIVEGIS_BULK_MAX_SERVERS = max(
     1, int(os.environ.get("CLOUDNATIVEGIS_BULK_MAX_SERVERS", "5"))
 )
+
+# The most files of a folder a bulk upload lists
+CLOUDNATIVEGIS_BULK_MAX_FILES = max(1, int(os.environ.get("CLOUDNATIVEGIS_BULK_MAX_FILES", "1000")))
+
 # How long a batch may sit cancelling with no job of its own updated before
 # restart_batch (apps.s3.bulk) will finish it off as cancelled itself, rather
 # than risk racing whatever might still be driving it. Normally a cancel
@@ -290,6 +321,8 @@ MOSAIC_MERGE_MAX_BYTES = int(os.environ.get("MOSAIC_MERGE_MAX_BYTES", str(10 * 1
 # MOSAIC_MAX_TIMEOUT seconds (default 6 hours).
 MOSAIC_TIMEOUT_PER_GB = int(os.environ.get("MOSAIC_TIMEOUT_PER_GB", "300"))
 MOSAIC_MAX_TIMEOUT = int(os.environ.get("MOSAIC_MAX_TIMEOUT", str(6 * 3600)))
+RASTER_OVERVIEW_MIN_TILES = int(os.environ.get("RASTER_OVERVIEW_MIN_TILES", "50"))
+RASTER_OVERVIEW_MAX_SIZE = int(os.environ.get("RASTER_OVERVIEW_MAX_SIZE", "4096"))
 
 CLOUDBENCH_CONFIG_DIR = os.environ.get(
     "CLOUDBENCH_CONFIG_DIR",

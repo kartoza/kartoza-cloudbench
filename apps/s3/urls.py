@@ -108,6 +108,13 @@ urlpatterns = [
         conversion.S3ConversionJobsView.as_view(),
         name="s3-conversion-job-detail",
     ),
+    # CloudNativeGIS calling back about a conversion: signed, no user (see
+    # apps.s3.cng_callback). Its URL is what CLOUDNATIVEGIS_CALLBACK_URL is for.
+    path(
+        "s3/conversion/callback/<uuid:job_id>",
+        conversion.CngCallbackView.as_view(),
+        name="s3-conversion-callback",
+    ),
     # Bulk upload: a folder's layers, converted N at a time
     path(
         "s3/bulk/folders/<str:conn_id>",

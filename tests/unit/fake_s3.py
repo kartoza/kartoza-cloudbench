@@ -25,9 +25,11 @@ class FakeS3:
         self.client.copy.side_effect = self._copy
         self.expirations: list[int] = []
 
-    def _upload(self, source, bucket, key, ExtraArgs=None):
+    def _upload(self, source, bucket, key, ExtraArgs=None, Callback=None):
         self.objects[key] = source.read()
         self.content_types[key] = (ExtraArgs or {}).get("ContentType")
+        if Callback:
+            Callback(len(self.objects[key]))
 
     def _copy(self, source, bucket, key):
         self.objects[key] = self.objects[source["Key"]]

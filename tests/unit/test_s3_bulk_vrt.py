@@ -115,6 +115,33 @@ def test_builds_even_when_upload_temp_dir_was_never_created(
 
 
 @pytest.mark.django_db
+def test_building_the_vrt_reports_each_step(batch, s3, scratch, settings):
+    settings.RASTER_OVERVIEW_MIN_TILES = 2
+    convert(batch, s3, scratch, "a", west=300000)
+    convert(batch, s3, scratch, "b", west=301000)
+    steps = []
+
+    bulk_vrt.publish(batch, report=steps.append)
+
+    assert steps == [
+        "Reading the 2 GeoTIFFs",
+        "Building the low-resolution overview (several minutes for many tiles)",
+        "Publishing to the catalog",
+    ]
+
+
+@pytest.mark.django_db
+def test_building_the_dataset_reports_each_step(tile_batch, s3, scratch):
+    for index, name in enumerate(["a", "b"]):
+        convert_tile(tile_batch, s3, scratch, name, west=300000 + index * 1000)
+    steps = []
+
+    bulk_vrt.publish_raster_dataset(tile_batch, report=steps.append)
+
+    assert steps == ["Reading the 2 GeoTIFFs", "Publishing to the catalog"]
+
+
+@pytest.mark.django_db
 def test_the_vrt_collection_covers_every_raster_with_relative_paths(batch, s3, scratch):
     for index, name in enumerate(["a", "b", "c"]):
         convert(batch, s3, scratch, name, west=300000 + index * 1000)
@@ -489,7 +516,7 @@ def test_retrying_builds_the_vrt_again(batch, s3, scratch):
     batch.refresh_from_db()
     assert (batch.status, batch.vrt["count"]) == ("partial", 2)
 
-    with patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Mock())):
+    with patch("apps.s3.background.threading", SimpleNamespace(Thread=Mock())):
         bulk.retry_failed(batch)
 
     batch.refresh_from_db()
@@ -642,3 +669,296 @@ def test_building_the_dataset_again_replaces_it(tile_batch, s3, scratch):
     state = bulk_vrt.publish_raster_dataset(tile_batch)
 
     assert (state["state"], state["count"]) == ("done", 3)
+
+
+def next_page_batch(batch):
+    return CngLiteBatch.objects.create(
+        owner=batch.owner,
+        connection=batch.connection,
+        source_prefix=batch.source_prefix,
+        destination_prefix=batch.destination_prefix,
+        license=batch.license,
+        raster_dataset={"state": "pending"},
+    )
+
+
+def item_links(s3):
+    collection = s3.json(f"{DATASET_FOLDER}/collection.json")
+    return [link["href"] for link in collection["links"] if link["rel"] == "item"]
+
+
+@pytest.mark.django_db
+def test_a_later_batch_grows_the_dataset_instead_of_replacing_it(tile_batch, s3, scratch):
+    convert_tile(tile_batch, s3, scratch, "a", west=300000)
+    convert_tile(tile_batch, s3, scratch, "b", west=301000)
+    assert bulk_vrt.publish_raster_dataset(tile_batch)["state"] == "done"
+    second = next_page_batch(tile_batch)
+    convert_tile(second, s3, scratch, "c", west=302000)
+
+    state = bulk_vrt.publish_raster_dataset(second)
+
+    assert (state["state"], state["count"]) == ("done", 3)
+    assert item_links(s3) == ["./a/a.json", "./b/b.json", "./c/c.json"]
+    vrt = s3.objects[f"{DATASET_FOLDER}/{DATASET_FOLDER.rsplit('/', 1)[-1]}.vrt"].decode()
+    assert all(f"{name}/{name}.tif" in vrt for name in ("a", "b", "c"))
+
+
+@pytest.mark.django_db
+def test_a_tile_converted_again_by_a_later_batch_stays_one_tile(tile_batch, s3, scratch):
+    convert_tile(tile_batch, s3, scratch, "a", west=300000)
+    convert_tile(tile_batch, s3, scratch, "b", west=301000)
+    assert bulk_vrt.publish_raster_dataset(tile_batch)["state"] == "done"
+    second = next_page_batch(tile_batch)
+    convert_tile(second, s3, scratch, "b", west=301000)
+
+    state = bulk_vrt.publish_raster_dataset(second)
+
+    assert (state["state"], state["count"]) == ("done", 2)
+    assert item_links(s3) == ["./a/a.json", "./b/b.json"]
+
+
+# -- a large VRT's low-resolution overview (apps.s3.bulk_vrt.publish_overview) --
+
+
+@pytest.fixture
+def overviews(settings, s3, tmp_path):
+    """Overviews from two rasters on, at most 64 pixels; the tiles read from local copies.
+
+    Building one reads the tiles through presigned /vsicurl/ URLs: here, each
+    is the FakeS3 object written to a local file instead.
+    """
+    settings.RASTER_OVERVIEW_MIN_TILES = 2
+    settings.RASTER_OVERVIEW_MAX_SIZE = 64
+    remote = tmp_path / "remote"
+
+    def source_path(_s3_client, key):
+        path = remote / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(s3.objects[key])
+        return str(path)
+
+    with patch("apps.s3.bulk_vrt._source_path", side_effect=source_path) as patched:
+        yield patched
+
+
+def open_from_bucket(s3, vrt_key, tmp_path):
+    """`gdalinfo -json` of `vrt_key`, opened as the bucket lays it out (relative paths and all)."""
+    bucket = tmp_path / "bucket"
+    for key, body in s3.objects.items():
+        path = bucket / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    result = subprocess.run(
+        ["gdalinfo", "-json", str(bucket / vrt_key)], capture_output=True, text=True, check=True
+    )
+    return json.loads(result.stdout)
+
+
+@pytest.mark.django_db
+def test_a_large_vrt_links_a_low_resolution_overview(batch, s3, scratch, overviews, tmp_path):
+    for index, name in enumerate(["a", "b", "c"]):
+        convert(batch, s3, scratch, name, west=300000 + index * 1000)
+
+    state = bulk_vrt.publish(batch)
+
+    assert state["state"] == "done", state.get("message")
+    assert state["overview"] == "incoming-vrt_overview.tif"
+    assert "overview" in state["message"]
+    # Every tile read remotely, by its key in the bucket.
+    assert sorted(call.args[1] for call in overviews.call_args_list) == [
+        "a/a.tif",
+        "b/b.tif",
+        "c/c.tif",
+    ]
+    vrt = s3.objects["incoming-vrt.vrt"].decode()
+    assert '<SourceFilename relativeToVRT="1">incoming-vrt_overview.tif</SourceFilename>' in vrt
+    assert "/vsicurl/" not in vrt and str(tmp_path) not in vrt  # the remote copy isn't published
+    # GDAL sees it as the VRT's overview: 300 x 100 scaled down by 5, to at most 64.
+    info = open_from_bucket(s3, "incoming-vrt.vrt", tmp_path)
+    assert info["size"] == [300, 100]
+    assert info["bands"][0]["overviews"] == [{"size": [60, 20]}]
+
+    collection = s3.json("incoming-vrt/collection.json")
+    asset = collection["assets"]["overview"]
+    assert (asset["href"], asset["roles"]) == ("../incoming-vrt_overview.tif", ["overview"])
+    assert asset["type"] == portolan.COG_MEDIA_TYPE
+    overview = s3.objects["incoming-vrt_overview.tif"]
+    assert asset["file:checksum"] == portolan.file_of(overview)["checksum"]
+    # The VRT's checksum is the one linking the overview.
+    assert (
+        collection["assets"]["vrt"]["file:checksum"]
+        == portolan.file_of(s3.objects["incoming-vrt.vrt"])["checksum"]
+    )
+    readme = s3.objects["incoming-vrt/README.md"].decode()
+    assert "[`incoming-vrt_overview.tif`](../incoming-vrt_overview.tif)" in readme
+    assert "../incoming-vrt_overview.tif" in s3.objects["incoming-vrt/AGENTS.md"].decode()
+
+
+@pytest.mark.django_db
+def test_a_large_dataset_links_a_low_resolution_overview(
+    tile_batch, s3, scratch, overviews, tmp_path
+):
+    for index, name in enumerate(["a", "b", "c"]):
+        convert_tile(tile_batch, s3, scratch, name, west=300000 + index * 1000)
+
+    state = bulk_vrt.publish_raster_dataset(tile_batch)
+
+    assert state["state"] == "done", state.get("message")
+    assert state["overview"] == f"{DATASET_FOLDER}/scenario_overview.tif"
+    info = open_from_bucket(s3, f"{DATASET_FOLDER}/scenario.vrt", tmp_path)
+    assert info["bands"][0]["overviews"] == [{"size": [60, 20]}]
+    collection = s3.json(f"{DATASET_FOLDER}/collection.json")
+    assert collection["assets"]["overview"]["href"] == "./scenario_overview.tif"
+    assert "visual" not in collection["assets"]  # still not a web rendering
+    readme = s3.objects[f"{DATASET_FOLDER}/README.md"].decode()
+    assert "[`scenario_overview.tif`](./scenario_overview.tif)" in readme
+    assert "./scenario_overview.tif" in s3.objects[f"{DATASET_FOLDER}/AGENTS.md"].decode()
+
+
+@pytest.mark.django_db
+def test_fewer_rasters_than_the_minimum_get_no_overview(batch, s3, scratch, overviews, settings):
+    settings.RASTER_OVERVIEW_MIN_TILES = 4
+    for index, name in enumerate(["a", "b", "c"]):
+        convert(batch, s3, scratch, name, west=300000 + index * 1000)
+
+    state = bulk_vrt.publish(batch)
+
+    assert state["state"] == "done"
+    assert "overview" not in state
+    assert "incoming-vrt_overview.tif" not in s3.objects
+    assert "<Overview>" not in s3.objects["incoming-vrt.vrt"].decode()
+    assert "overview" not in s3.json("incoming-vrt/collection.json")["assets"]
+    overviews.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_a_vrt_no_larger_than_the_overview_gets_none(batch, s3, scratch, overviews, settings):
+    settings.RASTER_OVERVIEW_MAX_SIZE = 300  # the VRT, 200 x 100, is smaller already
+
+    convert(batch, s3, scratch, "a", west=300000)
+    convert(batch, s3, scratch, "b", west=301000)
+    state = bulk_vrt.publish(batch)
+
+    assert state["state"] == "done"
+    assert "incoming-vrt_overview.tif" not in s3.objects
+    overviews.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_tiles_without_their_own_overviews_dont_get_read_whole(batch, s3, scratch, overviews):
+    for index, name in enumerate(["a", "b", "c"]):
+        convert(batch, s3, scratch, name, west=300000 + index * 1000)
+
+    # These 100 x 100 COGs have no internal overviews: 30,000 pixels to read in all.
+    with patch("apps.s3.bulk_vrt.OVERVIEW_READ_MAX_PIXELS", 29_999):
+        state = bulk_vrt.publish(batch)
+
+    assert state["state"] == "done"
+    assert "incoming-vrt_overview.tif" not in s3.objects
+    assert "<Overview>" not in s3.objects["incoming-vrt.vrt"].decode()
+
+
+@pytest.mark.django_db
+def test_an_overview_that_fails_leaves_the_vrt_without_one(batch, s3, scratch, overviews):
+    convert(batch, s3, scratch, "a", west=300000)
+    convert(batch, s3, scratch, "b", west=301000)
+
+    with patch("apps.s3.bulk_vrt.build_overview", side_effect=ValueError("boom")):
+        state = bulk_vrt.publish(batch)
+
+    assert state["state"] == "done"
+    assert "overview" not in state
+    assert "<Overview>" not in s3.objects["incoming-vrt.vrt"].decode()
+    assert "overview" not in s3.json("incoming-vrt/collection.json")["assets"]
+
+
+def test_a_failed_overview_never_reports_a_presigned_signature(settings, tmp_path):
+    settings.RASTER_OVERVIEW_MAX_SIZE = 64
+    vrt = (
+        b'<VRTDataset rasterXSize="300" rasterYSize="100"><VRTRasterBand band="1">'
+        b'<SimpleSource><SourceFilename relativeToVRT="1">a/a.tif</SourceFilename>'
+        b"</SimpleSource></VRTRasterBand></VRTDataset>"
+    )
+    client = Mock()
+    client.generate_presigned_url.return_value = "https://h/a/a.tif?X-Amz-Signature=secret"
+    failed = Mock(returncode=1, stderr="ERROR 1: /vsicurl/https://h/a/a.tif?X-Amz-Signature=secret")
+
+    with (
+        patch("apps.s3.bulk_vrt.subprocess.run", return_value=failed) as run,
+        pytest.raises(ValueError) as error,
+    ):
+        bulk_vrt.build_overview(
+            client, vrt, "x/v.vrt", [{"size": [300, 100], "bands": [{}]}], tmp_path
+        )
+
+    assert "secret" not in str(error.value)
+    assert "https://h/a/a.tif" in str(error.value)
+    command = run.call_args.args[0]
+    assert command[command.index("-outsize") + 1 :][:2] == ["60", "20"]
+    remote = (tmp_path / "remote.vrt").read_text()
+    assert "/vsicurl/https://h/a/a.tif?X-Amz-Signature=secret" in remote
+    client.generate_presigned_url.assert_called_once()
+    assert client.generate_presigned_url.call_args.args[0] == "x/a/a.tif"
+
+
+def test_the_overview_is_linked_from_every_band():
+    vrt = (
+        b'<VRTDataset rasterXSize="2" rasterYSize="2">'
+        b'<VRTRasterBand band="1"/><VRTRasterBand band="2"/></VRTDataset>'
+    )
+
+    linked = bulk_vrt.link_overview(vrt, "v_overview.tif").decode()
+
+    assert linked.count('<SourceFilename relativeToVRT="1">v_overview.tif</SourceFilename>') == 2
+    assert "<SourceBand>1</SourceBand>" in linked and "<SourceBand>2</SourceBand>" in linked
+
+
+@pytest.mark.parametrize(
+    ("levels", "factor", "pixels"),
+    [
+        ([], 8, 1000 * 1000),  # no overviews: read whole
+        ([[500, 500], [250, 250], [125, 125]], 8, 125 * 125),
+        ([[500, 500], [250, 250], [125, 125]], 5, 250 * 250),  # 125 is less than 1/5th
+    ],
+)
+def test_the_overview_reads_each_tiles_smallest_level_large_enough(levels, factor, pixels):
+    header = {"size": [1000, 1000], "bands": [{"overviews": [{"size": s} for s in levels]}]}
+
+    assert bulk_vrt._pixels_read(header, factor) == pixels
+
+
+# -- opening the VRT from the bucket, documented in README/AGENTS.md --
+
+
+@pytest.mark.django_db
+def test_the_vrt_docs_say_how_to_open_it_from_a_private_bucket(batch, s3, scratch):
+    for index, name in enumerate(["a", "b", "c"]):
+        convert(batch, s3, scratch, name, west=300000 + index * 1000)
+
+    bulk_vrt.publish(batch)
+
+    readme = s3.objects["incoming-vrt/README.md"].decode()
+    assert "/vsis3/<bucket>/<path to the folder above this one>/incoming-vrt.vrt" in readme
+    assert "presigned" in readme
+    assert "GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR" in readme
+    assert "GDAL_MAX_DATASET_POOL_SIZE=103" in readme  # three rasters, and room to spare
+    assert "AWS_S3_ENDPOINT" in readme
+    assert "gdalinfo /vsicurl/" not in readme
+    agents = s3.objects["incoming-vrt/AGENTS.md"].decode()
+    assert "/vsis3/<bucket>/<path to the folder above this one>/incoming-vrt.vrt" in agents
+    assert "GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR" in agents
+
+
+@pytest.mark.django_db
+def test_the_dataset_docs_say_how_to_open_it_from_a_private_bucket(tile_batch, s3, scratch):
+    convert_tile(tile_batch, s3, scratch, "a", west=300000)
+    convert_tile(tile_batch, s3, scratch, "b", west=301000)
+
+    bulk_vrt.publish_raster_dataset(tile_batch)
+
+    readme = s3.objects[f"{DATASET_FOLDER}/README.md"].decode()
+    assert "/vsis3/<bucket>/<path to this folder>/scenario.vrt" in readme
+    assert "GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR" in readme
+    assert "gdalinfo /vsicurl/" not in readme
+    agents = s3.objects[f"{DATASET_FOLDER}/AGENTS.md"].decode()
+    assert "/vsis3/<bucket>/<path to this folder>/scenario.vrt" in agents

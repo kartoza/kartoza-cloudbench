@@ -81,6 +81,7 @@ function renderPage() {
 describe('StacCataloguePage', () => {
   beforeEach(() => {
     getCatalogue.mockReset().mockResolvedValue(CATALOGUE)
+    getS3PresignedUrl.mockReset().mockResolvedValue('https://bucket.example/thumbnail.png')
     openStyleEditor.mockReset()
     listLayerStyles.mockReset().mockResolvedValue([
       { id: 'default', title: 'Roads default style', key: 'roads/styles/default.json', isDefault: true },
@@ -188,6 +189,61 @@ describe('StacCataloguePage', () => {
     await userEvent.click(within(breadcrumb).getByText('Catalogue'))
     expect(await screen.findByText('Roads')).toBeInTheDocument()
     expect(screen.queryByText('Highway')).not.toBeInTheDocument()
+  })
+
+  function dataset(count: number) {
+    return {
+      kind: 'group' as const,
+      dataset: true,
+      id: 'conn:waterdiepte',
+      name: 'Waterdiepte',
+      folder: 'waterdiepte',
+      sourceName: '',
+      sourceKey: null,
+      itemCount: count,
+      thumbnailKey: 'waterdiepte/thumbnail.png',
+      updated: '2026-12-18T10:00:00Z',
+      layers: Array.from({ length: count }, (_, i) =>
+        layer(`Tile ${i}`, `waterdiepte/tile-${i}/tile-${i}_3857.tif`, 'cog')
+      ),
+    }
+  }
+
+  function withDataset(count: number) {
+    getCatalogue.mockResolvedValue([{ ...CATALOGUE[0], entries: [...CATALOGUE[0].entries, dataset(count)] }])
+  }
+
+  it('shows a raster dataset as one card, with its tiles', async () => {
+    withDataset(3)
+    const onOpenOnMap = renderPage()
+
+    expect(await screen.findByText('Waterdiepte')).toBeInTheDocument()
+    expect(screen.getByText('Raster dataset')).toBeInTheDocument()
+    expect(screen.getByText(/^3 tiles/)).toBeInTheDocument()
+    expect(screen.queryByText('Tile 0')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getAllByRole('button', { name: 'Open all on map' })[1])
+    expect(onOpenOnMap).toHaveBeenCalledWith([
+      expect.objectContaining({ key: 'waterdiepte/tile-0/tile-0_3857.tif', format: 'cog' }),
+      expect.objectContaining({ key: 'waterdiepte/tile-1/tile-1_3857.tif' }),
+      expect.objectContaining({ key: 'waterdiepte/tile-2/tile-2_3857.tif' }),
+    ])
+  })
+
+  it('browses a large raster dataset a page at a time, without opening every tile at once', async () => {
+    withDataset(70)
+    renderPage()
+
+    await screen.findByText('Waterdiepte')
+    await userEvent.click(screen.getAllByRole('button', { name: 'Browse' })[1])
+
+    expect(screen.getByText('Tile 0')).toBeInTheDocument()
+    expect(screen.queryByText('Tile 60')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open all on map' })).toBeDisabled()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Show more (10 left)' }))
+    expect(screen.getByText('Tile 69')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Show more/ })).not.toBeInTheDocument()
   })
 
   it('still renders when the catalogue fails to load', async () => {

@@ -76,6 +76,8 @@ class CngLiteBatch(models.Model):
     hetzner_server_id = models.PositiveIntegerField(null=True, blank=True)
     auto_destroy = models.BooleanField(default=True)
     create_3857 = models.BooleanField(default=True)
+    # Floating-point GeoTIFFs stored with LERC, each value within this; null = lossless.
+    max_z_error = models.FloatField(null=True, blank=True)
     create_vrt = models.BooleanField(default=False)
     vrt_name = models.CharField(max_length=255, blank=True, default="")
     vrt = models.JSONField(default=dict, blank=True)
@@ -102,13 +104,19 @@ class CngLiteBatch(models.Model):
     def is_active(self):
         return self.status in self.ACTIVE
 
-    def to_dict(self):
+    def to_dict(self, with_jobs=True):
         """The batch and its layers, as the bulk upload API serves it.
 
         Jobs are in the order they run; layers skipped for already existing
         come last. Every job still being converted - whichever step it is
         at - is "running" here; a layer is "queued" until it has a slot.
+        `counts` and `progress` sum them up (see summary). Without
+        `with_jobs`, only those: what the Jobs panel polls every few
+        seconds, which for a batch of 1,000 layers shouldn't be all of them.
         """
+        data = self._details()
+        if not with_jobs:
+            return {**data, **self.summary()}
         jobs = [
             {
                 "key": job.origin_key,
@@ -136,6 +144,27 @@ class CngLiteBatch(models.Model):
             for item in self.skipped
         ]
         return {
+            **data,
+            **_summarize([(job["status"], job["progress"]) for job in jobs]),
+            "jobs": jobs,
+        }
+
+    def summary(self):
+        """{counts, progress} of its layers, read without loading each one.
+
+        counts: {total, waiting, running, completed, failed, skipped,
+        cancelled}; progress: 0-100, the finished layers plus the running
+        ones' own progress.
+        """
+        rows = [
+            (_JOB_STATUS.get(status, "running"), progress)
+            for status, progress in self.jobs.values_list("status", "progress")
+        ]
+        rows += [("skipped", 100)] * len(self.skipped)
+        return _summarize(rows)
+
+    def _details(self):
+        return {
             "id": str(self.id),
             "connectionId": str(self.connection_id) if self.connection_id else None,
             "sourceConnectionId": (
@@ -146,12 +175,12 @@ class CngLiteBatch(models.Model):
             "status": self.status,
             "concurrency": self.concurrency,
             "onExists": self.on_exists,
+            "maxZError": self.max_z_error,
             "vrt": self.vrt if self.create_vrt else None,
             "rasterDataset": self.raster_dataset or None,
             "servers": self.servers_summary(),
             "createdAt": self.created_at.isoformat(),
             "completedAt": self.completed_at.isoformat() if self.completed_at else None,
-            "jobs": jobs,
         }
 
     def servers_summary(self):
@@ -176,6 +205,27 @@ class CngLiteBatch(models.Model):
         if not self.is_cross_bucket:
             return None
         return self.source_connection.name if self.source_connection_id else self.source_bucket
+
+
+def _summarize(rows):
+    """{counts, progress} of (status, progress) per layer - status as to_dict gives it."""
+    statuses = [status for status, _progress in rows]
+    counts = {
+        "total": len(rows),
+        "waiting": statuses.count("queued"),
+        "running": statuses.count("running"),
+        "completed": statuses.count("completed"),
+        "failed": statuses.count("failed"),
+        "skipped": statuses.count("skipped"),
+        "cancelled": statuses.count("cancelled"),
+    }
+    if not rows:
+        return {"counts": counts, "progress": 100}
+    done = sum(
+        0 if status == "queued" else progress if status == "running" else 100
+        for status, progress in rows
+    )
+    return {"counts": counts, "progress": round(done / len(rows))}
 
 
 _JOB_STATUS = {

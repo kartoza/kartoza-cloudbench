@@ -1,12 +1,11 @@
 """Convert LAS/LAZ point clouds to COPC via CloudNativeGIS."""
 
 import shutil
-import threading
 from pathlib import PurePosixPath
 
 from django.conf import settings
 
-from . import portolan
+from . import background, portolan
 from .client import get_s3_client
 from .cng_lite import Converter, check_target, job_directory, source_object_key
 from .cng_lite import run_conversion as run_cng_lite_conversion
@@ -110,7 +109,7 @@ def start_conversion(
                 ExtraArgs={"ContentType": "application/vnd.las"},
             )
         job.save()
-        threading.Thread(target=run_conversion, args=(job.id,), daemon=True).start()
+        background.start(run_conversion, job.id)
     except Exception:
         shutil.rmtree(directory, ignore_errors=True)
         if job.pk:
@@ -128,5 +127,6 @@ CONVERTER = Converter(
 )
 
 
+@background.task
 def run_conversion(job_id):
     run_cng_lite_conversion(job_id)

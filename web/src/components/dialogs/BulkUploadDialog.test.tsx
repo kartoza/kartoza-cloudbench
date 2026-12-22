@@ -25,6 +25,7 @@ vi.mock('../../api/client', () => clientApi)
 
 import BulkUploadDialog from './BulkUploadDialog'
 import { useUIStore } from '../../stores/uiStore'
+import { batchCounts, batchProgress } from '../../utils/bulkBatch'
 
 const file = (name: string, kind: BulkFile['kind'], extra: Partial<BulkFile> = {}): BulkFile => ({
   key: `incoming/${name}`,
@@ -45,11 +46,12 @@ const preview = (overrides: Partial<BulkPreview> = {}): BulkPreview => ({
     file('buildings.shp', null, { skipReason: 'Loose shapefile part: zip the shapefile first' }),
   ],
   truncated: false,
-  limits: { maxConcurrency: 4, onDemand: false },
+  limits: { maxConcurrency: 4, maxFiles: 500, onDemand: false },
   ...overrides,
 })
 
-const batch = (overrides: Partial<BulkBatch> = {}): BulkBatch => ({
+// counts/progress are derived from its jobs, as the server does.
+const batch = (overrides: Partial<BulkBatch> = {}): BulkBatch => withSummary({
   id: 'b-1',
   connectionId: 'c1',
   prefix: 'incoming/',
@@ -71,6 +73,10 @@ const batch = (overrides: Partial<BulkBatch> = {}): BulkBatch => ({
   ],
   ...overrides,
 })
+
+function withSummary(fields: Omit<BulkBatch, 'counts' | 'progress'>): BulkBatch {
+  return { ...fields, counts: batchCounts(fields), progress: batchProgress(fields) }
+}
 
 function renderDialog(data: Record<string, unknown> = { connectionId: 'c1' }) {
   useUIStore.getState().openDialog('s3bulk', { mode: 'create', data })
@@ -125,7 +131,7 @@ describe('BulkUploadDialog', () => {
 
     expect(await screen.findByText('2 of 3 · Review and options')).toBeInTheDocument()
     // The layers go to the top level, like other uploads' (checked against what is there).
-    expect(api.previewBulk).toHaveBeenCalledWith('c1', 'incoming/', 'root', '', 'c1')
+    expect(api.previewBulk).toHaveBeenCalledWith('c1', 'incoming/', 'root', '', 'c1', '')
     expect(await screen.findByText(/3 layers found/)).toBeInTheDocument()
     expect(screen.getByTestId('bulk-summary')).toHaveTextContent('3 layers, 2 at a time.')
     // Files bulk upload leaves alone are listed with why; existing layers are flagged.
@@ -163,6 +169,7 @@ describe('BulkUploadDialog', () => {
       concurrency: 2,
       sourceConnectionId: 'c1',
       create3857: true,
+      maxZError: null,
       createVrt: false,
       vrtName: '',
     })
@@ -189,7 +196,7 @@ describe('BulkUploadDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
 
     await screen.findByText(/3 layers found/)
-    expect(api.previewBulk).toHaveBeenCalledWith('c1', 'incoming/', 'root', '', 'c2')
+    expect(api.previewBulk).toHaveBeenCalledWith('c1', 'incoming/', 'root', '', 'c2', '')
     expect(screen.getByText(/Sandbox:\s*incoming\/\s*·/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))
@@ -275,6 +282,79 @@ describe('BulkUploadDialog', () => {
     expect(api.startBulk).toHaveBeenCalledWith('c1', expect.objectContaining({ create3857: false }))
   })
 
+  it('renders only the rows in view of a large folder, and still starts them all', async () => {
+    const files = Array.from({ length: 1000 }, (_, i) => file(`tile-${i}.tif`, 'cog'))
+    api.previewBulk.mockResolvedValue(preview({ files }))
+    renderDialog({ connectionId: 'c1', prefix: 'incoming' })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(/1000 layers found/)
+
+    expect(screen.getByLabelText('Convert tile-0.tif')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Convert tile-999.tif')).not.toBeInTheDocument()
+    expect(screen.getAllByLabelText(/^Convert tile-/).length).toBeLessThan(50)
+
+    act(() => screen.getByLabelText('Convert tile-0.tif').click())
+    await waitFor(() => expect(screen.getByTestId('bulk-summary')).toHaveTextContent('999 layers'))
+    fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))
+
+    await screen.findByText('3 of 3 · Progress')
+    const [, options] = api.startBulk.mock.calls[0]
+    expect(options.files).toHaveLength(999)
+    expect(options.files).not.toContain('incoming/tile-0.tif')
+  })
+
+  it('pages through a folder of more files than a batch takes, and starts the page shown', async () => {
+    const limits = { maxConcurrency: 4, maxFiles: 2, onDemand: false }
+    api.previewBulk.mockImplementation(async (...args: unknown[]) =>
+      args[5] === 'incoming/b.zip'
+        ? preview({ files: [file('c.zip', 'pmtiles')], truncated: false, limits })
+        : preview({ files: [file('a.zip', 'pmtiles'), file('b.zip', 'pmtiles')], truncated: true, limits })
+    )
+    renderDialog({ connectionId: 'c1', prefix: 'incoming' })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(/2 layers found/)
+
+    expect(screen.getByTestId('bulk-pages')).toHaveTextContent('Files 1–2 are listed')
+    expect(screen.getByRole('button', { name: 'Previous files' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Next files' }))
+
+    await screen.findByText(/1 layer found/)
+    expect(api.previewBulk).toHaveBeenLastCalledWith('c1', 'incoming/', 'root', '', 'c1', 'incoming/b.zip')
+    expect(screen.getByTestId('bulk-pages')).toHaveTextContent('Files 3–3 are listed')
+    expect(screen.getByRole('button', { name: 'Next files' })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))
+    await screen.findByText('3 of 3 · Progress')
+    expect(api.startBulk).toHaveBeenCalledWith(
+      'c1',
+      expect.objectContaining({ files: ['incoming/c.zip'], startAfter: 'incoming/b.zip' })
+    )
+  })
+
+  it('keeps GeoTIFFs lossless by default', async () => {
+    renderDialog({ connectionId: 'c1', prefix: 'incoming' })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(/3 layers found/)
+
+    expect(screen.getByLabelText('Precision')).toHaveValue('')
+    expect(screen.getByText('Every value is kept exactly.')).toBeInTheDocument()
+    expect(screen.queryByTestId('bulk-lerc-note')).not.toBeInTheDocument()
+  })
+
+  it('sends the precision picked for floating-point GeoTIFFs', async () => {
+    renderDialog({ connectionId: 'c1', prefix: 'incoming' })
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText(/3 layers found/)
+
+    fireEvent.change(screen.getByLabelText('Precision'), { target: { value: '0.01' } })
+    expect(screen.getByText(/each value within ±0.01/)).toBeInTheDocument()
+    expect(screen.getByTestId('bulk-lerc-note')).toHaveTextContent('QGIS 4.2 or newer')
+    fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))
+
+    await screen.findByText('3 of 3 · Progress')
+    expect(api.startBulk).toHaveBeenCalledWith('c1', expect.objectContaining({ maxZError: 0.01 }))
+  })
+
   it('shows how the VRT is getting on, in the progress', async () => {
     api.getBulk.mockResolvedValue(
       batch({
@@ -286,6 +366,15 @@ describe('BulkUploadDialog', () => {
     renderDialog({ batchId: 'b-1', connectionId: 'c1' })
 
     expect(await screen.findByTestId('bulk-vrt')).toHaveTextContent('VRT of 2 rasters: incoming-vrt/incoming-vrt.vrt')
+  })
+
+  it('shows the step the dataset is being built at', async () => {
+    api.getBulk.mockResolvedValue(
+      batch({ rasterDataset: { state: 'building', message: 'Reading the 1000 GeoTIFFs' } })
+    )
+    renderDialog({ batchId: 'b-1', connectionId: 'c1' })
+
+    expect(await screen.findByTestId('bulk-dataset')).toHaveTextContent('Reading the 1000 GeoTIFFs')
   })
 
   it('says why there is no VRT', async () => {
@@ -313,7 +402,7 @@ describe('BulkUploadDialog', () => {
 
     // Beside each file, the layers that exist are other folders' than at the top level.
     act(() => screen.getByLabelText('Beside each file').click())
-    await waitFor(() => expect(api.previewBulk).toHaveBeenLastCalledWith('c1', 'incoming/', 'beside', '', 'c1'))
+    await waitFor(() => expect(api.previewBulk).toHaveBeenLastCalledWith('c1', 'incoming/', 'beside', '', 'c1', ''))
     api.previewBulk.mockClear()
     act(() => screen.getByLabelText('Into one folder').click())
     const input = await screen.findByLabelText('Destination folder')
@@ -323,7 +412,7 @@ describe('BulkUploadDialog', () => {
     fireEvent.blur(input)
 
     await waitFor(() =>
-      expect(api.previewBulk).toHaveBeenLastCalledWith('c1', 'incoming/', 'folder', 'published/2026', 'c1')
+      expect(api.previewBulk).toHaveBeenLastCalledWith('c1', 'incoming/', 'folder', 'published/2026', 'c1', '')
     )
   })
 
@@ -335,7 +424,7 @@ describe('BulkUploadDialog', () => {
     ]
 
     beforeEach(() => {
-      api.previewBulk.mockResolvedValue(preview({ limits: { maxConcurrency: 3, onDemand: true } }))
+      api.previewBulk.mockResolvedValue(preview({ limits: { maxConcurrency: 3, maxFiles: 500, onDemand: true } }))
       clientApi.getConversionToolStatus.mockResolvedValue({
         cloudnativegis: { available: true, onDemand: true, servers },
       })

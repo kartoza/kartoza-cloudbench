@@ -51,7 +51,7 @@ def test_one_kind_uses_the_single_kind_conversion(inspected):
 
 @pytest.mark.django_db
 def test_both_kinds_start_a_vector_job_then_a_raster_job(inspected):
-    with patch("apps.s3.geopackage_convert.threading.Thread") as thread:
+    with patch("apps.s3.background.threading.Thread") as thread:
         vector, raster = geopackage_convert.start_geopackage_conversion(
             inspected.id, inspected.owner, ["roads", "rivers"], ["dem"]
         )
@@ -132,7 +132,7 @@ def test_convert_endpoint_accepts_layers_and_tables(inspected):
     api = APIClient()
     api.force_authenticate(user=inspected.owner)
 
-    with patch("apps.s3.geopackage_convert.threading.Thread"):
+    with patch("apps.s3.background.threading.Thread"):
         both = api.post(
             f"/api/s3/gpkg/convert/{inspected.id}",
             {"layers": ["roads"], "tables": ["dem"]},

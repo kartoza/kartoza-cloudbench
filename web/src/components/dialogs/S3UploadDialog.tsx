@@ -536,6 +536,10 @@ export default function S3UploadDialog() {
     // only inspecting it tells us which, so the format picked so far is
     // just a guess. Send it in chunks (a GeoPackage can be multiple GB —
     // one request risks a worker/proxy timeout), then have CloudNativeGIS
+    // read it. Completing the upload answers with its job straight away
+    // (putting the chunks together and staging them in the bucket go on in
+    // the background, the job saying how far it got), so it's followed by
+    // polling below - and from the Jobs panel, should the browser be closed.
     if (isGpkgFile && convertToCloudNative && cngLiteConnected) {
       setIsUploading(true)
       setUploadProgress(0)
@@ -789,7 +793,7 @@ export default function S3UploadDialog() {
             <Center py={20}>
               <VStack spacing={3}>
                 <Spinner size="lg" color="orange.500" />
-                <Text color="gray.600" fontSize="sm">Reading GeoPackage…</Text>
+                <Text color="gray.600" fontSize="sm">{inspectJob?.message || 'Reading GeoPackage…'}</Text>
               </VStack>
             </Center>
           ) : gpkgFlowActive ? (
@@ -1180,6 +1184,12 @@ export default function S3UploadDialog() {
             inLayerPickerMode={inLayerPickerMode}
             isUploading={isUploading}
             uploadProgress={uploadProgress}
+            inspectingMessage={
+              // Reopened from the Jobs panel, the body says it already (below the form).
+              isInspecting && !gpkgFlowActive && !resumeJobId
+                ? inspectJob?.message || 'Reading GeoPackage…'
+                : null
+            }
             uploadResult={uploadResult}
             conversionJob={conversionJob}
             conversionJobError={conversionJobError}

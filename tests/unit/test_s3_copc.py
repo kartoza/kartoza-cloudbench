@@ -61,7 +61,7 @@ def copc_job(settings, tmp_path, owner, connection):
     settings.CLOUDNATIVEGIS_URL = "http://cloudnativegis"
     with (
         patch("apps.s3.copc.get_s3_client") as get_client,
-        patch("apps.s3.copc.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}  # target folder is new
@@ -77,7 +77,7 @@ def test_upload_starts_copc_conversion(settings, tmp_path, owner, connection):
     with (
         patch("apps.s3.copc.get_s3_client") as get_client,
         patch("apps.s3.views.upload.get_s3_client", get_client),
-        patch("apps.s3.copc.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
         get_client.return_value.list_objects.return_value = {"objects": []}
@@ -116,7 +116,7 @@ def test_rejects_what_isnt_a_point_cloud(
     settings.UPLOAD_TEMP_DIR = str(tmp_path)
     with (
         patch("apps.s3.copc.get_s3_client") as get_client,
-        patch("apps.s3.copc.threading.Thread"),
+        patch("apps.s3.background.threading.Thread"),
         pytest.raises(ValueError, match=error),
     ):
         get_client.return_value.list_objects.return_value = {"objects": []}

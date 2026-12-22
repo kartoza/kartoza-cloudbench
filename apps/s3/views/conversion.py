@@ -10,11 +10,13 @@ from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.geohosting import GeoHostingClient, GeoHostingError
 
+from .. import cng_callback
 from ..cng_lite import cancel_job, expire_stalled_inspection, expire_stalled_job
 from ..models import (
     ACTIVE_CNG_LITE_JOB_STATUSES,
@@ -223,6 +225,10 @@ def _recent_conversion_jobs(user):
         .order_by("-created_at")[:RECENT_JOBS_LIMIT]
     )
     for job in jobs:
+        # A conversion waiting on a CloudNativeGIS callback that hasn't come
+        # is asked about first (see cng_callback.reconcile) - which also
+        # keeps it from looking stalled while that check runs.
+        cng_callback.reconcile(job)
         # Awaiting layer selection has its own, longer timeout (above) -
         # expire_stalled_job's shorter one is for a conversion actually
         # running, which this isn't.
@@ -336,3 +342,42 @@ class S3ConversionJobsView(APIView):
             return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
         job.refresh_from_db()
         return Response(job.to_dict(), status=status.HTTP_202_ACCEPTED)
+
+
+class CngCallbackView(APIView):
+    """CloudNativeGIS calling back about a conversion (see apps.s3.cng_callback).
+
+    No user, session or token: a callback is authenticated by its signature
+    alone - HMAC-SHA256 with the job's own secret, over its timestamp and
+    body - checked before its body is even parsed. 204 once taken, whether
+    or not it changed anything (a late or repeated one doesn't); 401 for a
+    bad or stale signature, the same whether or not the job exists; 400
+    for a signed body that isn't a callback.
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request, job_id):
+        try:
+            length = int(request.META.get("CONTENT_LENGTH") or 0)
+        except ValueError:
+            length = 0
+        if length > cng_callback.MAX_BODY_BYTES:
+            return Response(status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        body = request.body
+        if len(body) > cng_callback.MAX_BODY_BYTES:
+            return Response(status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+        if not cng_callback.verify(
+            str(job_id),
+            request.headers.get(cng_callback.TIMESTAMP_HEADER),
+            request.headers.get(cng_callback.SIGNATURE_HEADER),
+            body,
+        ):
+            return Response({"error": "Bad signature"}, status=status.HTTP_401_UNAUTHORIZED)
+        try:
+            event = cng_callback.parse(body)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        cng_callback.handle(job_id, event)
+        return Response(status=status.HTTP_204_NO_CONTENT)

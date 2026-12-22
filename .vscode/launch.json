@@ -6,12 +6,14 @@
       "type": "python",
       "request": "launch",
       "program": "${workspaceFolder}/manage.py",
-      "args": ["runserver", "8080"],
+      "args": ["runserver", "0.0.0.0:8080"],
       "django": true,
       "justMyCode": true,
       "env": {
         "DJANGO_SETTINGS_MODULE": "cloudbench.settings.development",
-        "CLOUDNATIVEGIS_URL": "http://127.0.0.1:8100"
+        "CLOUDNATIVEGIS_URL": "http://127.0.0.1:8100",
+        "CLOUDNATIVEGIS_CALLBACK_URL": "http://host.docker.internal:8080",
+        "DJANGO_ALLOWED_HOSTS": "localhost,127.0.0.1,[::1],host.docker.internal"
       }
     },
     {
@@ -25,6 +27,70 @@
       "envFile": "${workspaceFolder}/.vscode/on-demand.env",
       "env": {
         "DJANGO_SETTINGS_MODULE": "cloudbench.settings.development",
+        "CLOUDNATIVEGIS_ON_DEMAND": "True",
+        "CLOUDNATIVEGIS_BULK_MAX_SERVERS": "5"
+      }
+    },
+    {
+      "name": "Django: Run server (worker mode)",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/manage.py",
+      "args": ["runserver", "0.0.0.0:8080"],
+      "django": true,
+      "justMyCode": true,
+      "env": {
+        "DJANGO_SETTINGS_MODULE": "cloudbench.settings.development",
+        "CLOUDBENCH_BACKGROUND": "worker",
+        "CLOUDNATIVEGIS_URL": "http://127.0.0.1:8100",
+        "CLOUDNATIVEGIS_CALLBACK_URL": "http://host.docker.internal:8080",
+        "DJANGO_ALLOWED_HOSTS": "localhost,127.0.0.1,[::1],host.docker.internal"
+      }
+    },
+    {
+      "name": "Django: Worker",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/manage.py",
+      "args": ["run_worker"],
+      "django": true,
+      "justMyCode": true,
+      "env": {
+        "DJANGO_SETTINGS_MODULE": "cloudbench.settings.development",
+        "CLOUDBENCH_BACKGROUND": "worker",
+        "CLOUDNATIVEGIS_URL": "http://127.0.0.1:8100",
+        "CLOUDNATIVEGIS_CALLBACK_URL": "http://host.docker.internal:8080",
+        "DJANGO_ALLOWED_HOSTS": "localhost,127.0.0.1,[::1],host.docker.internal"
+      }
+    },
+    {
+      "name": "Django: Run server (on demand, worker mode)",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/manage.py",
+      "args": ["runserver", "8080"],
+      "django": true,
+      "justMyCode": true,
+      "envFile": "${workspaceFolder}/.vscode/on-demand.env",
+      "env": {
+        "DJANGO_SETTINGS_MODULE": "cloudbench.settings.development",
+        "CLOUDBENCH_BACKGROUND": "worker",
+        "CLOUDNATIVEGIS_ON_DEMAND": "True",
+        "CLOUDNATIVEGIS_BULK_MAX_SERVERS": "5"
+      }
+    },
+    {
+      "name": "Django: Worker (on demand)",
+      "type": "python",
+      "request": "launch",
+      "program": "${workspaceFolder}/manage.py",
+      "args": ["run_worker"],
+      "django": true,
+      "justMyCode": true,
+      "envFile": "${workspaceFolder}/.vscode/on-demand.env",
+      "env": {
+        "DJANGO_SETTINGS_MODULE": "cloudbench.settings.development",
+        "CLOUDBENCH_BACKGROUND": "worker",
         "CLOUDNATIVEGIS_ON_DEMAND": "True",
         "CLOUDNATIVEGIS_BULK_MAX_SERVERS": "5"
       }
@@ -49,6 +115,20 @@
     {
       "name": "Django (on demand) + Vite",
       "configurations": ["Django: Run server (on demand)", "Vite Dev Server"],
+      "stopAll": true
+    },
+    {
+      "name": "Django + Worker + Vite",
+      "configurations": ["Django: Run server (worker mode)", "Django: Worker", "Vite Dev Server"],
+      "stopAll": true
+    },
+    {
+      "name": "Django (on demand) + Worker + Vite",
+      "configurations": [
+        "Django: Run server (on demand, worker mode)",
+        "Django: Worker (on demand)",
+        "Vite Dev Server"
+      ],
       "stopAll": true
     }
   ]

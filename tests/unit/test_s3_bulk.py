@@ -79,7 +79,7 @@ def manual(s3):
     started on a slot.
     """
     thread = Mock()
-    with patch("apps.s3.bulk.threading", SimpleNamespace(Thread=thread)):
+    with patch("apps.s3.background.threading", SimpleNamespace(Thread=thread)):
         yield thread
 
 
@@ -171,7 +171,8 @@ def test_what_isnt_a_source_is_left_alone(key, reason):
 
 
 @pytest.mark.django_db
-def test_preview_says_what_each_file_becomes(owner, connection, s3):
+def test_preview_says_what_each_file_becomes(owner, connection, s3, settings):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 500
     seed(s3, ["districts.zip", "dem.tif", "survey.laz", "buildings.shp", "notes.txt"], size=7)
     s3.objects["incoming/deeper/other.zip"] = b"x"  # not directly in the folder
     s3.objects["incoming/dem/old.txt"] = b"x"  # an existing layer folder for dem.tif
@@ -179,7 +180,7 @@ def test_preview_says_what_each_file_becomes(owner, connection, s3):
 
     assert result["prefix"] == "incoming/"
     assert result["truncated"] is False
-    assert result["limits"] == {"maxConcurrency": 3, "onDemand": False}
+    assert result["limits"] == {"maxConcurrency": 3, "maxFiles": 500, "onDemand": False}
     files = {f["name"]: f for f in result["files"]}
     assert set(files) == {"districts.zip", "dem.tif", "survey.laz", "buildings.shp", "notes.txt"}
     assert (files["districts.zip"]["kind"], files["districts.zip"]["size"]) == ("pmtiles", 7)
@@ -231,13 +232,71 @@ def test_preview_refuses_a_catalog_and_the_whole_bucket(owner, connection, s3):
 
 
 @pytest.mark.django_db
-def test_preview_stops_at_its_limit(owner, connection, s3):
-    seed(s3, [f"layer-{i:03}.zip" for i in range(bulk.PREVIEW_LIMIT + 5)], size=1)
+def test_preview_stops_at_its_limit(owner, connection, s3, settings):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 3
+    seed(s3, [f"layer-{i:03}.zip" for i in range(8)], size=1)
 
     result = bulk.preview(owner, str(connection.id), "incoming/")
 
-    assert len(result["files"]) == bulk.PREVIEW_LIMIT
+    # The first ones by key.
+    assert [f["name"] for f in result["files"]] == [
+        "layer-000.zip",
+        "layer-001.zip",
+        "layer-002.zip",
+    ]
     assert result["truncated"] is True
+    assert result["limits"]["maxFiles"] == 3
+
+
+@pytest.mark.django_db
+def test_a_file_past_the_limit_cant_be_started(owner, connection, s3, settings):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 3
+    seed(s3, [f"layer-{i:03}.zip" for i in range(8)], size=1)
+
+    with pytest.raises(ValueError, match="isn't in incoming/"):
+        start(owner, connection, ["layer-000.zip", "layer-005.zip"])
+
+
+@pytest.mark.django_db
+def test_preview_lists_the_next_page_after_a_key(owner, connection, s3, settings):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 3
+    seed(s3, [f"layer-{i:03}.zip" for i in range(8)], size=1)
+
+    second = bulk.preview(
+        owner, str(connection.id), "incoming/", start_after="incoming/layer-002.zip"
+    )
+    last = bulk.preview(
+        owner, str(connection.id), "incoming/", start_after="incoming/layer-005.zip"
+    )
+
+    assert [f["name"] for f in second["files"]] == [
+        "layer-003.zip",
+        "layer-004.zip",
+        "layer-005.zip",
+    ]
+    assert second["truncated"] is True
+    assert [f["name"] for f in last["files"]] == ["layer-006.zip", "layer-007.zip"]
+    assert last["truncated"] is False
+
+
+@pytest.mark.django_db
+def test_a_batch_starts_from_the_page_its_files_were_chosen_from(
+    owner, connection, s3, settings, manual
+):
+    settings.CLOUDNATIVEGIS_BULK_MAX_FILES = 3
+    seed(s3, [f"layer-{i:03}.zip" for i in range(8)], size=1)
+
+    batch = start(
+        owner,
+        connection,
+        ["layer-003.zip", "layer-005.zip"],
+        start_after="incoming/layer-002.zip",
+    )
+
+    assert sorted(batch.jobs.values_list("source_name", flat=True)) == [
+        "layer-003.zip",
+        "layer-005.zip",
+    ]
 
 
 def catalogued_bucket(s3):
@@ -1043,14 +1102,14 @@ def test_restart_gets_a_batch_stuck_deleting_servers_moving_again(
 def test_run_batch_carries_a_batch_to_its_end(owner, connection, s3):
     names = [f"layer-{i}.zip" for i in range(4)]
     seed(s3, names)
-    with patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Mock())):
+    with patch("apps.s3.background.threading", SimpleNamespace(Thread=Mock())):
         batch = start(owner, connection, names, concurrency=2)
 
     def convert(job_id):
         CngLiteJob.objects.filter(pk=job_id).update(status=Status.COMPLETED)
 
     with (
-        patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Sync)),
+        patch("apps.s3.background.threading", SimpleNamespace(Thread=Sync)),
         patch("apps.s3.bulk.run_conversion", side_effect=convert) as run,
     ):
         bulk.run_batch(batch.pk)
@@ -1064,7 +1123,7 @@ def test_run_batch_carries_a_batch_to_its_end(owner, connection, s3):
 def test_a_restart_resumes_the_batch(owner, connection, s3):
     names = ["a.zip", "b.zip", "c.zip"]
     seed(s3, names)
-    with patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Mock())):
+    with patch("apps.s3.background.threading", SimpleNamespace(Thread=Mock())):
         batch = start(owner, connection, names, concurrency=1)
         bulk.step_batch(batch.pk)  # a.zip running when the process stopped
 
@@ -1074,7 +1133,7 @@ def test_a_restart_resumes_the_batch(owner, connection, s3):
     # resume_interrupted_conversions finishes the running job; the batch carries on.
     convert(batch.jobs.get(source_name="a.zip").pk)
     with (
-        patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Sync)),
+        patch("apps.s3.background.threading", SimpleNamespace(Thread=Sync)),
         patch("apps.s3.bulk.run_conversion", side_effect=convert) as run,
     ):
         assert bulk.resume_batches() == 1
@@ -1173,7 +1232,7 @@ def test_each_kind_runs_through_the_pipeline(
     client, submitted = converting_cng(s3, endpoint, results)
 
     with (
-        patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Sync)),
+        patch("apps.s3.background.threading", SimpleNamespace(Thread=Sync)),
         patch("apps.s3.models.cng_lite_job.httpx.get", return_value=httpx.Response(200)),
         patch("apps.s3.cng_lite.httpx.Client", return_value=client),
         patch("apps.s3.cng_lite.time.sleep"),
@@ -1350,7 +1409,7 @@ def run_cross_bucket(owner, connection, other, name, endpoint, results):
     s3 = bulk.get_s3_client(str(connection.id), owner)
     client, submitted = converting_cng(s3, endpoint, results)
     with (
-        patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Sync)),
+        patch("apps.s3.background.threading", SimpleNamespace(Thread=Sync)),
         patch("apps.s3.models.cng_lite_job.httpx.get", return_value=httpx.Response(200)),
         patch("apps.s3.cng_lite.httpx.Client", return_value=client),
         patch("apps.s3.cng_lite.time.sleep"),
@@ -1511,6 +1570,33 @@ def test_one_raster_doesnt_form_a_dataset(owner, connection, s3, manual):
     assert batch.raster_dataset == {}
 
 
+def a_dataset_in(s3, folder):
+    s3.objects[f"{folder}/collection.json"] = json.dumps(
+        {"links": [{"rel": "item", "href": "./x/x.json"}]}
+    ).encode()
+
+
+@pytest.mark.django_db
+def test_one_raster_grows_a_dataset_its_folder_already_holds(owner, connection, s3, manual):
+    seed(s3, ["c.tif"])
+    a_dataset_in(s3, "out")
+
+    batch = start(owner, connection, ["c.tif"], destination="folder", destination_prefix="out/")
+
+    assert batch.raster_dataset == {"state": "pending"}
+
+
+@pytest.mark.django_db
+def test_root_takes_one_raster_into_the_dataset_an_earlier_page_made(owner, connection, s3, manual):
+    seed(s3, ["c.tif"])
+    a_dataset_in(s3, "incoming-dataset")
+
+    batch = start(owner, connection, ["c.tif"], destination="root")
+
+    assert batch.raster_dataset == {"state": "pending"}
+    assert batch.destination_prefix == "incoming-dataset/"
+
+
 # -- the EPSG:3857 reprojection of a batch's GeoTIFFs ------------------------------------
 
 
@@ -1530,6 +1616,24 @@ def test_a_batch_can_turn_off_3857(owner, connection, s3, manual):
     batch = start(owner, connection, ["a.tif"], create_3857=False)
 
     assert batch.create_3857 is False
+
+
+@pytest.mark.django_db
+def test_a_batch_keeps_its_max_z_error(owner, connection, s3, manual):
+    seed(s3, ["a.tif"])
+
+    batch = start(owner, connection, ["a.tif"], max_z_error=0.001)
+
+    assert batch.max_z_error == 0.001
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("value", [0, -0.5, 1001, float("nan")])
+def test_a_batch_rejects_a_bad_max_z_error(owner, connection, s3, manual, value):
+    seed(s3, ["a.tif"])
+
+    with pytest.raises(ValueError, match="tolerance"):
+        start(owner, connection, ["a.tif"], max_z_error=value)
 
 
 # -- on-demand servers -------------------------------------------------------------------
@@ -1912,7 +2016,7 @@ def test_a_restart_carries_on_with_the_servers_it_had(owner, connection, s3, man
         CngLiteJob.objects.filter(pk=job_id).update(status=Status.COMPLETED)
 
     with (
-        patch("apps.s3.bulk.threading", SimpleNamespace(Thread=Sync)),
+        patch("apps.s3.background.threading", SimpleNamespace(Thread=Sync)),
         patch("apps.s3.bulk.run_conversion", side_effect=convert),
         # Between its passes GeoHosting finishes deleting the servers.
         patch("apps.s3.bulk.time.sleep", side_effect=lambda *_: geohosting.finish_deleting()),
@@ -1943,3 +2047,13 @@ def test_a_retry_runs_the_failed_layers_on_servers_again(owner, connection, s3, 
 
     job = batch.jobs.get()
     assert (job.status, job.instance_server_id) == (Status.QUEUED, None)
+
+
+@pytest.mark.django_db
+def test_a_build_step_is_saved_as_its_message(owner, connection):
+    batch = CngLiteBatch.objects.create(owner=owner, connection=connection, source_prefix="a/")
+
+    bulk._reporter(batch, "raster_dataset")("Reading the 2 GeoTIFFs")
+
+    batch.refresh_from_db()
+    assert batch.raster_dataset == {"state": "building", "message": "Reading the 2 GeoTIFFs"}

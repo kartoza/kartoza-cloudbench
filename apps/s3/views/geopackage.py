@@ -3,17 +3,22 @@
 import shutil
 from pathlib import Path
 
-from django.core.files import File
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.upload.views import _assemble_file, _get_session
+from apps.upload.models import UploadSession
+from apps.upload.views import _get_session
 
 from ..cng_lite import TargetExists
 from ..cog import start_geopackage_conversion as start_cog_geopackage_conversion
 from ..geopackage_convert import start_geopackage_conversion as start_geopackage_conversions
-from ..pmtiles import cancel_geopackage_inspection, inspect_geopackage, start_geopackage_conversion
+from ..pmtiles import (
+    cancel_geopackage_inspection,
+    inspect_chunked_geopackage,
+    inspect_geopackage,
+    start_geopackage_conversion,
+)
 from .helpers import _requested_license, _requested_server, _target_exists_response, _wants_replace
 
 
@@ -58,14 +63,22 @@ class S3GeoPackageInspectView(APIView):
 
 
 class S3GeoPackageInspectCompleteView(APIView):
-    """Finish a chunked GeoPackage upload: assemble it and start reading it."""
+    """Finish a chunked GeoPackage upload: start putting it together and reading it.
+
+    Answers as soon as its job exists (202, INSPECTING): putting the chunks
+    back together and streaming them to S3 - minutes, for a large
+    GeoPackage - happen in the background (see
+    pmtiles.inspect_chunked_geopackage), so the job can be followed (GET
+    /s3/conversion/jobs/<jobId>, or the Jobs panel) after the browser was
+    closed too, and no worker or proxy timeout cuts it short.
+    """
 
     def post(self, request, conn_id):
         session_id = request.data.get("sessionId")
         if not session_id:
             return Response({"error": "sessionId is required"}, status=status.HTTP_400_BAD_REQUEST)
         session = _get_session(session_id)
-        if not session:
+        if not session or session.completed:
             return Response({"error": "Upload session not found"}, status=status.HTTP_404_NOT_FOUND)
         if not session.is_complete():
             missing = session.total_chunks - len(session.received_chunks)
@@ -80,30 +93,37 @@ class S3GeoPackageInspectCompleteView(APIView):
                 {"error": "License URL must be a valid http(s) URL"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        # Claimed by this request only: a second "complete" of the same
+        # upload (a retry, a double click) would start a second job on it.
+        if not UploadSession.objects.filter(pk=session.pk, completed=False).update(completed=True):
+            return Response({"error": "Upload session not found"}, status=status.HTTP_404_NOT_FOUND)
+        upload_dir = Path(session.upload_dir)
         try:
-            file_path = _assemble_file(session)
-            with open(file_path, "rb") as fh:
-                job = inspect_geopackage(
-                    File(fh, name=session.filename),
-                    key,
-                    conn_id,
-                    request.user,
-                    license_id,
-                    license_url,
-                    replace=_wants_replace(request.data),
-                    **_requested_server(request.data, request.user),
-                )
+            job = inspect_chunked_geopackage(
+                session.session_id,
+                session.filename,
+                session.file_size,
+                key,
+                conn_id,
+                request.user,
+                license_id,
+                license_url,
+                replace=_wants_replace(request.data),
+                upload_dir=upload_dir,
+                **_requested_server(request.data, request.user),
+            )
         except TargetExists as exc:
+            shutil.rmtree(upload_dir, ignore_errors=True)
             return _target_exists_response(exc)
         except ValueError as exc:
+            shutil.rmtree(upload_dir, ignore_errors=True)
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
+            shutil.rmtree(upload_dir, ignore_errors=True)
             return Response(
-                {"error": f"Failed to assemble upload: {str(e)}"},
+                {"error": f"Failed to start reading the upload: {str(e)}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
-        finally:
-            shutil.rmtree(Path(session.upload_dir), ignore_errors=True)
         return Response(
             {"jobId": str(job.id), "key": job.output_key}, status=status.HTTP_202_ACCEPTED
         )

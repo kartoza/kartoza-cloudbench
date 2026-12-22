@@ -1,11 +1,15 @@
 """Admin registration for S3 connections and CloudNativeGIS Lite jobs."""
 
 from django.contrib import admin, messages
+from django.http import HttpResponseNotAllowed, HttpResponseRedirect
+from django.urls import path, reverse
 
 from apps.core.admin import mask_secret
 from apps.core.geohosting import GeoHostingError
 
-from .models import CngLiteJob, CngLiteJobLog, CngLiteServer, S3Connection
+from . import bulk
+from .cng_lite import sweep_conversions
+from .models import CngLiteBatch, CngLiteJob, CngLiteJobLog, CngLiteServer, S3Connection
 
 
 @admin.register(S3Connection)
@@ -66,6 +70,8 @@ class CngLiteJobLogInline(admin.TabularInline):
 class CngLiteJobAdmin(admin.ModelAdmin):
     verbose_name = "CloudNativeGIS Lite Job"
     inlines = [CngLiteJobLogInline]
+    # Adds the "Check on quiet conversions" button (sweep_conversions_view).
+    change_list_template = "admin/cloudbench_s3/cnglitejob/change_list.html"
     list_display = [
         "id",
         "kind",
@@ -117,6 +123,38 @@ class CngLiteJobAdmin(admin.ModelAdmin):
     ]
     # Encrypted at rest like S3Connection's keys - never shown in plaintext.
     exclude = ["cloudnativegis_api_token"]
+
+    def get_urls(self):
+        sweep = path(
+            "sweep/",
+            self.admin_site.admin_view(self.sweep_conversions_view),
+            name="cloudbench_s3_cnglitejob_sweep",
+        )
+        return [sweep, *super().get_urls()]
+
+    def sweep_conversions_view(self, request):
+        """Check on every quiet conversion now - what the sweep_conversions command does.
+
+        The checks run on in the background (they can wait on CloudNativeGIS
+        and GeoHosting); the list shows how they end once refreshed.
+        """
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        changelist = reverse("admin:cloudbench_s3_cnglitejob_changelist")
+        if not self.has_change_permission(request):
+            self.message_user(request, "You can't check on conversions.", level=messages.ERROR)
+            return HttpResponseRedirect(changelist)
+        count = len(sweep_conversions())
+        if count:
+            self.message_user(
+                request,
+                f"Checking on {count} quiet conversion(s) in the background: "
+                "refresh the list in a moment to see how they ended.",
+                level=messages.SUCCESS,
+            )
+        else:
+            self.message_user(request, "No conversion has gone quiet: nothing to check.")
+        return HttpResponseRedirect(changelist)
 
     @admin.display(description="CloudNativeGIS API token")
     def masked_cloudnativegis_api_token(self, obj: CngLiteJob) -> str:
@@ -202,3 +240,61 @@ class CngLiteServerAdmin(admin.ModelAdmin):
     @admin.display(description="API token")
     def masked_api_token(self, obj: CngLiteServer) -> str:
         return mask_secret(obj.api_token)
+
+
+@admin.register(CngLiteBatch)
+class CngLiteBatchAdmin(admin.ModelAdmin):
+    """Bulk uploads (read-only), with their raster dataset or VRT to rebuild."""
+
+    actions = ["rebuild_vrt", "rebuild_vrt_force"]
+    list_display = [
+        "id",
+        "owner",
+        "status",
+        "source_prefix",
+        "destination_prefix",
+        "build",
+        "created_at",
+        "completed_at",
+    ]
+    list_filter = ["status"]
+    search_fields = ["id", "owner__username", "source_prefix", "destination_prefix"]
+
+    def get_readonly_fields(self, _request, _obj=None):
+        return [field.name for field in self.model._meta.fields]
+
+    def has_add_permission(self, _request):
+        return False
+
+    @admin.display(description="Dataset / VRT")
+    def build(self, obj: CngLiteBatch) -> str:
+        build = obj.raster_dataset or (obj.vrt if obj.create_vrt else {})
+        if not build:
+            return "-"
+        kind = "Dataset" if obj.raster_dataset else "VRT"
+        return f"{kind} {build.get('state')}: {build.get('message', '')}".rstrip(": ")
+
+    def _rebuild(self, request, queryset, force):
+        started = 0
+        for batch in queryset:
+            try:
+                bulk.rebuild_vrt(batch, force=force)
+            except ValueError as exc:
+                self.message_user(request, f"{batch.id}: {exc}", level=messages.ERROR)
+            else:
+                started += 1
+        if started:
+            self.message_user(
+                request,
+                f"Rebuilding {started} dataset(s)/VRT(s) in the background: "
+                "reload this page to see how it goes.",
+                level=messages.SUCCESS,
+            )
+
+    @admin.action(description="Rebuild dataset / VRT")
+    def rebuild_vrt(self, request, queryset):
+        self._rebuild(request, queryset, force=False)
+
+    @admin.action(description="Rebuild dataset / VRT, even if stuck building")
+    def rebuild_vrt_force(self, request, queryset):
+        self._rebuild(request, queryset, force=True)

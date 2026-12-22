@@ -54,6 +54,19 @@ def _destination(data):
     }
 
 
+def _max_z_error(data):
+    """`maxZError` as a number, None if left out or blank; ValueError otherwise."""
+    value = data.get("maxZError")
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError("maxZError must be a number.")
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ValueError("maxZError must be a number.") from None
+
+
 def _source_connection(request, data):
     """The connection a request reads its folder from: (id or None, error response or None).
 
@@ -92,7 +105,9 @@ class S3BulkPreviewView(APIView):
     """What bulk upload would do with a folder of a connection's bucket."""
 
     def post(self, request, conn_id):
-        """POST {prefix, destination, destinationPrefix, recursive, sourceConnectionId} -> the folder's files.
+        """POST {prefix, destination, destinationPrefix, recursive, sourceConnectionId, startAfter}.
+
+        -> the folder's files, those after key `startAfter` if given.
 
         The layers would go into the URL's connection; `prefix` is a folder of
         `sourceConnectionId`'s bucket, if given (else of the same).
@@ -115,6 +130,7 @@ class S3BulkPreviewView(APIView):
                     str(data.get("prefix") or ""),
                     recursive=bool(data.get("recursive")),
                     source_connection_id=source_id,
+                    start_after=str(data.get("startAfter") or ""),
                     **_destination(data),
                 )
             )
@@ -133,9 +149,12 @@ class S3BulkStartView(APIView):
         {prefix, files: [keys from the preview], concurrency, license,
         licenseUrl, destination: "beside" | "root" | "folder", destinationPrefix,
         onExists: "skip" | "replace" | "stop", recursive, sourceConnectionId,
-        create3857, createVrt, vrtName, serverTypeId, autoDestroy}. `create3857`
-        (default true) also produces each GeoTIFF's EPSG:3857 reprojection,
-        needed to view it in Map Explorer. `createVrt` also publishes
+        create3857, maxZError, createVrt, vrtName, serverTypeId, autoDestroy,
+        startAfter}. `startAfter` is the preview page's: the files are chosen from it.
+        `create3857` (default true) also produces each GeoTIFF's EPSG:3857
+        reprojection, needed to view it in Map Explorer. `maxZError` stores
+        floating-point GeoTIFFs with LERC within that tolerance (left out:
+        lossless). `createVrt` also publishes
         a VRT collection `vrtName` of the converted GeoTIFFs (see apps.s3.bulk_vrt).
         On demand, `concurrency` is the number of servers started, as `serverTypeId`
         (required), deleted when done unless `autoDestroy` is "false".
@@ -169,10 +188,12 @@ class S3BulkStartView(APIView):
                 recursive=bool(data.get("recursive")),
                 source_connection_id=source_id,
                 create_3857=bool(data.get("create3857", True)),
+                max_z_error=_max_z_error(data),
                 create_vrt=bool(data.get("createVrt")),
                 vrt_name=str(data.get("vrtName") or ""),
                 server_type_id=_requested_server_type_id(data),
                 auto_destroy=_requested_auto_destroy(data),
+                start_after=str(data.get("startAfter") or ""),
                 **_destination(data),
             )
         except ValueError as exc:
@@ -186,7 +207,11 @@ class S3BulkListView(APIView):
     """The user's bulk uploads."""
 
     def get(self, request):
-        """GET -> the running ones and those finished in the last 24 h, newest first."""
+        """GET -> the running ones and those finished in the last 24 h, newest first.
+
+        Each summed up (counts, progress), not layer by layer: the Jobs panel
+        polls this every few seconds. GET bulk/<id> has the layers.
+        """
         batches = (
             CngLiteBatch.objects.filter(owner=request.user)
             .filter(
@@ -195,7 +220,7 @@ class S3BulkListView(APIView):
             )
             .order_by("-created_at")[:RECENT_BATCHES_LIMIT]
         )
-        return Response([batch.to_dict() for batch in batches])
+        return Response([batch.to_dict(with_jobs=False) for batch in batches])
 
 
 class S3BulkDetailView(APIView):
