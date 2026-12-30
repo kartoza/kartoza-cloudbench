@@ -12,7 +12,7 @@ from apps.s3.models import CngLiteJob, CngLiteJobStatus
 from apps.s3.pmtiles import inspect_geopackage
 from apps.s3.pmtiles import run_conversion as run_pmtiles_conversion
 from apps.s3.pmtiles import start_conversion as start_pmtiles_conversion
-from apps.s3.views import _requested_server_type_id
+from apps.s3.views.helpers import _requested_server_type_id
 
 
 @pytest.fixture
@@ -225,7 +225,7 @@ def test_health_is_availabilitys(static):
 def tools_status():
     api = APIClient()
     api.force_authenticate(user=Mock(id=7, username="7", is_authenticated=True))
-    with patch("apps.s3.views.subprocess.run", side_effect=FileNotFoundError):
+    with patch("apps.s3.views.conversion.subprocess.run", side_effect=FileNotFoundError):
         response = api.get("/api/s3/conversion/tools")
     assert response.status_code == 200
     return response.json()["tools"]

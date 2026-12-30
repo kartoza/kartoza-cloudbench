@@ -7,10 +7,20 @@ import type { CatalogueConnection } from '../../api/mapExplorer'
 const getCatalogue = vi.fn()
 const openStyleEditor = vi.fn()
 const getS3PresignedUrl = vi.fn()
+const listLayerStyles = vi.fn()
+const addLayerStyle = vi.fn()
+const deleteLayerStyle = vi.fn()
+const getStyleFile = vi.fn()
 vi.mock('../../api/mapExplorer', () => ({
   getCatalogue: () => getCatalogue(),
   openStyleEditor: (...args: unknown[]) => openStyleEditor(...args),
   getS3PresignedUrl: (...args: unknown[]) => getS3PresignedUrl(...args),
+  listLayerStyles: (...args: unknown[]) => listLayerStyles(...args),
+  addLayerStyle: (...args: unknown[]) => addLayerStyle(...args),
+  deleteLayerStyle: (...args: unknown[]) => deleteLayerStyle(...args),
+  layerFolderOf: (key: string) => key.slice(0, Math.max(key.lastIndexOf('/'), 0)),
+  getStyleFile: (...args: unknown[]) => getStyleFile(...args),
+  saveStyleFile: vi.fn(),
 }))
 vi.mock('../../api/connection', () => ({ getConnections: async () => [] }))
 vi.mock('../../api/workspace', () => ({ getWorkspaces: async () => [] }))
@@ -73,6 +83,68 @@ describe('StacCataloguePage', () => {
     getCatalogue.mockReset().mockResolvedValue(CATALOGUE)
     getS3PresignedUrl.mockReset().mockResolvedValue('https://bucket.example/thumbnail.png')
     openStyleEditor.mockReset()
+    listLayerStyles.mockReset().mockResolvedValue([
+      { id: 'default', title: 'Roads default style', key: 'roads/styles/default.json', isDefault: true },
+      { id: 'night', title: 'Night', key: 'roads/styles/night.json', isDefault: false },
+    ])
+    addLayerStyle.mockReset()
+    deleteLayerStyle.mockReset().mockResolvedValue(undefined)
+  })
+
+  it("lists a layer's styles and edits the one picked", async () => {
+    renderPage()
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Styles' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Night' }))
+
+    expect(listLayerStyles).toHaveBeenCalledWith('conn', 'roads')
+    expect(openStyleEditor).toHaveBeenCalledWith('conn', 'roads/roads.pmtiles', 'Roads - Night', 'roads/styles/night.json')
+  })
+
+  it('adds a style as a copy of another, then edits it', async () => {
+    addLayerStyle.mockResolvedValue({ id: 'dark', title: 'Dark', key: 'roads/styles/dark.json', isDefault: false })
+    renderPage()
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Styles' }))
+    await userEvent.type(await screen.findByPlaceholderText(/Name/), 'Dark')
+    await userEvent.selectOptions(screen.getByLabelText('Copy of'), 'night')
+    await userEvent.click(screen.getByRole('button', { name: 'Add and edit' }))
+
+    expect(addLayerStyle).toHaveBeenCalledWith('conn', 'roads', 'Dark', 'night')
+    expect(openStyleEditor).toHaveBeenCalledWith('conn', 'roads/roads.pmtiles', 'Roads - Dark', 'roads/styles/dark.json')
+    expect(await screen.findByRole('button', { name: 'Dark' })).toBeInTheDocument()
+  })
+
+  it("edits a raster layer's style as JSON, not in Maputnik", async () => {
+    listLayerStyles.mockResolvedValue([
+      { id: 'default', title: 'DEM default style', key: 'maps/castelo/dem/styles/default.json', isDefault: true },
+      { id: 'terrain', title: 'Terrain', key: 'maps/castelo/dem/styles/terrain.json', isDefault: false },
+    ])
+    getStyleFile.mockResolvedValue({ version: 8, sources: {}, layers: [] })
+    renderPage()
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Browse' }))
+    const [, demStyles] = screen.getAllByRole('button', { name: 'Styles' })
+    await userEvent.click(demStyles)
+    await userEvent.click(await screen.findByRole('button', { name: 'Terrain' }))
+
+    expect(listLayerStyles).toHaveBeenCalledWith('conn', 'maps/castelo/dem')
+    expect(await screen.findByText('Edit style: DEM - Terrain')).toBeInTheDocument()
+    expect(getStyleFile).toHaveBeenCalledWith('conn', 'maps/castelo/dem/styles/terrain.json')
+    expect(openStyleEditor).not.toHaveBeenCalled()
+  })
+
+  it('removes a style only on a second click, and never the default', async () => {
+    renderPage()
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Styles' }))
+    expect(screen.queryByRole('button', { name: /Remove style Roads default/ })).not.toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove style Night' }))
+    expect(deleteLayerStyle).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Remove?' }))
+
+    expect(deleteLayerStyle).toHaveBeenCalledWith('conn', 'roads', 'night')
+    expect(screen.queryByRole('button', { name: 'Night' })).not.toBeInTheDocument()
   })
 
   it('shows a GeoPackage as one card, not its layers', async () => {
@@ -104,8 +176,8 @@ describe('StacCataloguePage', () => {
     expect(screen.getByText('Highway')).toBeInTheDocument()
     expect(screen.getByText('DEM')).toBeInTheDocument()
     expect(screen.queryByText('Roads')).not.toBeInTheDocument()
-    // Only vector layers can have their style edited.
-    expect(screen.getAllByText('Edit style')).toHaveLength(1)
+    // Vector and raster layers have styles (a point cloud has none).
+    expect(screen.getAllByText('Styles')).toHaveLength(2)
 
     const openButtons = screen.getAllByRole('button', { name: 'Open on map' })
     await userEvent.click(openButtons[1])

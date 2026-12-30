@@ -198,8 +198,9 @@ def repair_metadata(client, folder: str, dry_run: bool = False) -> list[str] | N
         collection["providers"] = current
         changes.append("providers")
 
-    style = collection.get("assets", {}).get("style-default")
-    if style and style.get("href"):
+    for style in portolan.style_assets(collection).values():
+        if not style.get("href"):
+            continue
         recorded: tuple[int, str] | None
         try:
             recorded = _hash_object(
@@ -214,7 +215,8 @@ def repair_metadata(client, folder: str, dry_run: bool = False) -> list[str] | N
             extensions = collection.setdefault("stac_extensions", [])
             if portolan.FILE_SCHEMA not in extensions:
                 extensions.append(portolan.FILE_SCHEMA)
-            changes.append("style checksum")
+            if "style checksum" not in changes:
+                changes.append("style checksum")
 
     if changes and not dry_run:
         client.put_object(

@@ -1,7 +1,7 @@
 """POST /api/s3/gpkg/inspect-complete/<conn_id>: finishing a chunked GeoPackage upload.
 
 The dialog sends a GeoPackage through the generic chunked-upload endpoints
-(apps.upload) rather than in one request (see apps.s3.views
+(apps.upload) rather than in one request (see apps.s3.views.geopackage
 S3GeoPackageInspectCompleteView) - this only covers the "complete" step that
 takes over from there: a job straight away, then (in the background)
 assembling the chunks, staging them in S3 and inspecting them (see

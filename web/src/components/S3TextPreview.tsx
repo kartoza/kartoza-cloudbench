@@ -3,7 +3,7 @@ import { Box, Card, CardBody, Flex, HStack, Heading, IconButton, Text, Tooltip, 
 import { FiX, FiDownload, FiEdit2, FiFile } from 'react-icons/fi'
 import * as api from '../api'
 import { MarkdownContent } from './MarkdownContent'
-import { formatFileSize, isDefaultStyleKey } from '../utils/s3ObjectFormat'
+import { formatFileSize, isStyleKey } from '../utils/s3ObjectFormat'
 import StyleJsonDialog from './dialogs/StyleJsonDialog'
 import { resolveRelativeKey } from '../utils/s3Key'
 
@@ -159,7 +159,7 @@ export default function S3TextPreview({ connectionId, objectKey, title, size, la
         <Flex align="center" justify="space-between" px={4} py={3} flexShrink={0} bg="surface.header" color="white">
           <Heading size="sm" color="white" noOfLines={1}>{title}</Heading>
           <HStack spacing={1}>
-            {isDefaultStyleKey(objectKey) && (
+            {isStyleKey(objectKey) && (
               <Tooltip label="Edit style" fontSize="xs">
                 <IconButton aria-label="Edit style" icon={<FiEdit2 size={14} />} size="sm" variant="ghost" color="white" _hover={{ bg: 'whiteAlpha.200' }} onClick={() => setIsEditing(true)} />
               </Tooltip>

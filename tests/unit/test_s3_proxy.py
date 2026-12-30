@@ -6,7 +6,7 @@ import pytest
 from rest_framework.test import APIClient
 
 from apps.s3.models import S3Connection
-from apps.s3.views import _byte_range
+from apps.s3.views.preview import _byte_range
 
 CONTENT = bytes(range(256)) * 4  # 1024 bytes
 
@@ -51,7 +51,7 @@ def proxied(django_user_model):
     client.get_object_stream.side_effect = stream
     api = APIClient()
     api.force_authenticate(user=owner)
-    with patch("apps.s3.views.get_s3_client", return_value=client):
+    with patch("apps.s3.views.preview.get_s3_client", return_value=client):
         yield api, f"/api/s3/proxy/{connection.id}/lidar/autzen.copc.laz"
 
 

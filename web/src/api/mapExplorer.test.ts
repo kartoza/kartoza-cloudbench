@@ -13,6 +13,7 @@ import {
   listCogObjects,
   listPmtilesObjects,
   getCatalogue,
+  layerFolderOfStylesPrefix,
   openStyleEditor,
   styleKeyForPmtiles,
 } from './mapExplorer'
@@ -165,6 +166,15 @@ describe('mapExplorer API', () => {
   it('styleKeyForPmtiles points at the sibling styles folder', () => {
     expect(styleKeyForPmtiles('a/b/roads.pmtiles')).toBe('a/b/styles/default.json')
     expect(styleKeyForPmtiles('roads.pmtiles')).toBe('styles/default.json')
+  })
+
+  it("layerFolderOfStylesPrefix finds the layer of a browsed styles folder", () => {
+    expect(layerFolderOfStylesPrefix('maps/roads/styles/')).toBe('maps/roads')
+    expect(layerFolderOfStylesPrefix('roads/styles/')).toBe('roads')
+    expect(layerFolderOfStylesPrefix('styles/')).toBeNull()
+    expect(layerFolderOfStylesPrefix('roads/')).toBeNull()
+    expect(layerFolderOfStylesPrefix('roads/styles/old/')).toBeNull()
+    expect(layerFolderOfStylesPrefix('roads/mystyles/')).toBeNull()
   })
 
   it('getS3PresignedUrl posts the expiration and encodes each key segment', async () => {

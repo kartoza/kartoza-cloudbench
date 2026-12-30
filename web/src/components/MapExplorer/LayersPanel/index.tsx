@@ -39,7 +39,8 @@ interface LayersPanelProps {
   onZoomToExtent: (bounds: [number, number, number, number]) => void
   onOpacityChange: (layerId: string, value: number) => void
   onRemoveLayer: (layerId: string) => void
-  onStyleModeChange: (layerId: string, mode: 'default' | 'custom') => void
+  /** `styleId` one of the layer's savedStyles, or null for the built-in colouring. */
+  onStyleChange: (layerId: string, styleId: string | null) => void
   /** Element the panel can't be dragged outside of (defaults to the viewport). */
   dragConstraintsRef?: React.RefObject<HTMLElement>
 }
@@ -54,7 +55,7 @@ export default function LayersPanel({
   onZoomToExtent,
   onOpacityChange,
   onRemoveLayer,
-  onStyleModeChange,
+  onStyleChange,
   dragConstraintsRef,
 }: LayersPanelProps) {
   const dragControls = useDragControls()
@@ -177,15 +178,21 @@ export default function LayersPanel({
                 />
               </HStack>
             </HStack>
-            {layer.hasCustomStyle && (
+            {layer.savedStyles && layer.savedStyles.length > 0 && (
               <Select
                 size="xs"
                 mb={2}
-                value={layer.styleMode ?? 'default'}
-                onChange={(e) => onStyleModeChange(layer.id, e.target.value as 'default' | 'custom')}
+                aria-label={`Style of ${layer.name}`}
+                value={layer.styleId ?? ''}
+                onChange={(e) => onStyleChange(layer.id, e.target.value || null)}
               >
-                <option value="default">Default style</option>
-                <option value="custom">Custom style</option>
+                {/* A COG has no built-in style: its default one stands in for it. */}
+                {layer.format !== 'cog' && <option value="">Built-in style</option>}
+                {layer.savedStyles.map((style) => (
+                  <option key={style.id} value={style.id}>
+                    {style.title}
+                  </option>
+                ))}
               </Select>
             )}
             <HStack justify="space-between" mb={1}>

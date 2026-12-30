@@ -34,7 +34,7 @@ function LegendSwatch({ item, opacity }: { item: LegendItem; opacity: number }) 
 }
 
 function legendItemsFor(layer: MapLayerState): LegendItem[] {
-  if (layer.styleMode !== 'default' && layer.customLegend && layer.customLegend.length > 0) return layer.customLegend
+  if (layer.styleId && layer.customLegend && layer.customLegend.length > 0) return layer.customLegend
   return [{ label: layer.sourceLayer ?? layer.name, color: layer.color, kind: 'fill' }]
 }
 
@@ -97,7 +97,7 @@ export default function LegendPanel({ layers, dragConstraintsRef }: LegendPanelP
               </Text>
             ) : layer.status === 'ready' && !layer.isVector ? (
               <Text fontSize="xs" color="gray.400">
-                Raster layer — no legend available
+                Raster layer
               </Text>
             ) : layer.status === 'ready' ? (
               <VStack spacing={1} align="stretch">

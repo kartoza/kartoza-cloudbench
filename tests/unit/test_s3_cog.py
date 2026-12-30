@@ -127,7 +127,7 @@ def test_upload_starts_cog_conversion(settings, tmp_path, owner, connection):
     api.force_authenticate(user=owner)
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
-        patch("apps.s3.views.get_s3_client", get_client),
+        patch("apps.s3.views.upload.get_s3_client", get_client),
         patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
@@ -159,7 +159,7 @@ def test_upload_accepts_chosen_license(settings, tmp_path, owner, connection):
     api.force_authenticate(user=owner)
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
-        patch("apps.s3.views.get_s3_client", get_client),
+        patch("apps.s3.views.upload.get_s3_client", get_client),
         patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
@@ -200,7 +200,7 @@ def test_upload_records_license_url(
     api.force_authenticate(user=owner)
     with (
         patch("apps.s3.cog.get_s3_client") as get_client,
-        patch("apps.s3.views.get_s3_client", get_client),
+        patch("apps.s3.views.upload.get_s3_client", get_client),
         patch("apps.s3.background.threading.Thread"),
     ):
         get_client.return_value.bucket = "bucket"
@@ -227,7 +227,7 @@ def test_upload_rejects_invalid_license_url(settings, tmp_path, owner, connectio
     settings.UPLOAD_TEMP_DIR = str(tmp_path)
     api = APIClient()
     api.force_authenticate(user=owner)
-    with patch("apps.s3.views.get_s3_client"):
+    with patch("apps.s3.views.upload.get_s3_client"):
         response = api.post(
             f"/api/s3/upload/{connection.id}",
             {
@@ -249,7 +249,7 @@ def test_upload_rejects_companion_files_for_cog(settings, tmp_path, owner, conne
     settings.UPLOAD_TEMP_DIR = str(tmp_path)
     api = APIClient()
     api.force_authenticate(user=owner)
-    with patch("apps.s3.views.get_s3_client"):
+    with patch("apps.s3.views.upload.get_s3_client"):
         response = api.post(
             f"/api/s3/upload/{connection.id}",
             {

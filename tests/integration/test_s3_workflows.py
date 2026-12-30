@@ -3,6 +3,7 @@
 Tests complex interactions with S3-compatible storage using mocks.
 """
 
+from contextlib import ExitStack
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -15,8 +16,15 @@ from apps.s3.models import S3Connection
 
 @pytest.fixture
 def mock_s3_client():
-    """Mock S3 client (scoped to one bucket) for object operations."""
-    with patch("apps.s3.views.get_s3_client") as mock_get:
+    """Mock S3 client (scoped to one bucket) for object operations.
+
+    Patched in each view module these tests reach (each imports it itself).
+    """
+    with ExitStack() as stack:
+        getters = [
+            stack.enter_context(patch(f"apps.s3.views.{module}.get_s3_client"))
+            for module in ("objects", "preview", "upload")
+        ]
         client = MagicMock()
         client.bucket = "test-bucket"
 
@@ -38,14 +46,15 @@ def mock_s3_client():
         client.delete_object.return_value = None
         client.upload_file.return_value = None
 
-        mock_get.return_value = client
+        for getter in getters:
+            getter.return_value = client
         yield client
 
 
 @pytest.fixture
 def mock_duckdb_engine():
     """Mock DuckDB engine for parquet queries."""
-    with patch("apps.s3.views.get_duckdb_engine") as mock_get:
+    with patch("apps.s3.views.preview.get_duckdb_engine") as mock_get:
         engine = MagicMock()
         engine.get_parquet_schema.return_value = {
             "columns": [
@@ -86,7 +95,7 @@ class TestS3ConnectionWorkflow:
     @pytest.fixture(autouse=True)
     def reachable(self):
         """Saving tests the connection first; these endpoints don't exist, so pretend they do."""
-        with patch("apps.s3.views._unreachable_response", return_value=None):
+        with patch("apps.s3.views.connections._unreachable_response", return_value=None):
             yield
 
     def test_list_s3_connections(self, authenticated_client) -> None:
@@ -285,7 +294,7 @@ class TestDuckDBQueryWorkflow:
     @pytest.fixture
     def mock_duckdb_views(self):
         """Mock DuckDB for query view."""
-        with patch("apps.s3.views.get_duckdb_engine") as mock_get:
+        with patch("apps.s3.views.queries.get_duckdb_engine") as mock_get:
             engine = MagicMock()
             engine.execute_query.return_value = {
                 "columns": ["id", "name", "value"],
@@ -338,7 +347,7 @@ class TestCloudNativeConversionWorkflow:
     @pytest.fixture
     def mock_conversion_tools(self):
         """Mock conversion tool availability."""
-        with patch("apps.s3.views.subprocess") as mock_subprocess:
+        with patch("apps.s3.views.conversion.subprocess") as mock_subprocess:
             mock_subprocess.run.return_value = MagicMock(
                 returncode=0,
                 stdout="gdal_translate: GDAL 3.8.0",

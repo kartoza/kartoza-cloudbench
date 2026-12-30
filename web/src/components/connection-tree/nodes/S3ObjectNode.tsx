@@ -7,7 +7,7 @@ import type { TreeNode } from '../../../types'
 import * as api from '../../../api'
 import { TreeNodeRow } from '../TreeNodeRow'
 import type { S3ObjectNodeProps } from '../types'
-import { isDefaultStyleKey, isMapExplorerFormat, isMapPreviewable, isQueryable } from '../../../utils/s3ObjectFormat'
+import { isStyleKey, isMapExplorerFormat, isMapPreviewable, isQueryable } from '../../../utils/s3ObjectFormat'
 import StyleJsonDialog from '../../dialogs/StyleJsonDialog'
 import { TREE_PLACEHOLDER_PL } from '../utils'
 import { TreeChildren } from '../TreeChildren'
@@ -175,7 +175,7 @@ export function S3ObjectNode({ connectionId, bucket, object, level = 3 }: S3Obje
         isSelected={isSelected}
         isLoading={isLoading}
         onClick={handleClick}
-        onEdit={!object.isFolder && isDefaultStyleKey(object.key) ? handleEditStyle : undefined}
+        onEdit={!object.isFolder && isStyleKey(object.key) ? handleEditStyle : undefined}
         onDelete={handleDelete}
         onQuery={!object.isFolder && isQueryable(object.key) ? handleQuery : undefined}
         onDownloadData={!object.isFolder ? handleDownloadData : undefined}

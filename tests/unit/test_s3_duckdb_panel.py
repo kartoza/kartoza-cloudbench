@@ -18,14 +18,14 @@ def api(django_user_model):
 
 @pytest.fixture
 def s3():
-    with patch("apps.s3.views.get_s3_client", return_value=Mock(bucket="data")):
+    with patch("apps.s3.views.queries.get_s3_client", return_value=Mock(bucket="data")):
         yield
 
 
 @pytest.mark.django_db
 def test_table_info(api, s3):
     info = {"columns": [{"name": "id", "type": "BIGINT"}], "rowCount": 3, "sampleQueries": []}
-    with patch("apps.s3.views.data_table_info", return_value=info) as table_info:
+    with patch("apps.s3.views.queries.data_table_info", return_value=info) as table_info:
         response = api.get("/api/s3/duckdb/conn", {"key": "roads/roads.parquet"})
     assert response.status_code == 200
     assert response.json() == info
@@ -35,7 +35,7 @@ def test_table_info(api, s3):
 @pytest.mark.django_db
 def test_query_a_page(api, s3):
     page = {"columns": ["id"], "rows": [{"id": 1}], "rowCount": 1, "hasMore": False}
-    with patch("apps.s3.views.query_data", return_value=page) as query:
+    with patch("apps.s3.views.queries.query_data", return_value=page) as query:
         response = api.post(
             "/api/s3/duckdb/conn?key=roads/roads.parquet",
             {"sql": "SELECT id FROM data", "limit": 100000, "offset": 20},
@@ -55,7 +55,9 @@ def test_query_a_page(api, s3):
 
 @pytest.mark.django_db
 def test_a_bad_query_answers_its_error(api, s3):
-    with patch("apps.s3.views.query_data", side_effect=duckdb.BinderException("no column nope")):
+    with patch(
+        "apps.s3.views.queries.query_data", side_effect=duckdb.BinderException("no column nope")
+    ):
         response = api.post(
             "/api/s3/duckdb/conn?key=a.parquet", {"sql": "SELECT nope FROM data"}, format="json"
         )
@@ -66,7 +68,7 @@ def test_a_bad_query_answers_its_error(api, s3):
 @pytest.mark.django_db
 def test_geojson(api, s3):
     fc = {"type": "FeatureCollection", "features": []}
-    with patch("apps.s3.views.query_data_geojson", return_value=fc) as geojson:
+    with patch("apps.s3.views.queries.query_data_geojson", return_value=fc) as geojson:
         response = api.post(
             "/api/s3/duckdb/geojson/conn?key=a.geoparquet",
             {"sql": "SELECT * FROM data", "limit": 1000},

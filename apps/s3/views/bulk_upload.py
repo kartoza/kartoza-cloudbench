@@ -1,4 +1,4 @@
-"""The bulk upload API."""
+"""The bulk upload API: a folder's layers, converted N at a time."""
 
 import logging
 import uuid
@@ -11,9 +11,9 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import bulk
-from .models import CngLiteBatch, S3Connection
-from .views import _requested_auto_destroy, _requested_server_type_id
+from .. import bulk
+from ..models import CngLiteBatch, S3Connection
+from .helpers import _requested_auto_destroy, _requested_server_type_id
 
 logger = logging.getLogger(__name__)
 
