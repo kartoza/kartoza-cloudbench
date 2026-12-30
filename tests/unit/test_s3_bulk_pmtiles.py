@@ -156,7 +156,9 @@ def test_bad_options_are_refused(change, error):
 
 
 def test_nothing_to_do_without_options(owner, connection, s3):
-    batch = make_batch(owner, connection, pmtiles_options={}, pmtiles={})
+    batch = make_batch(owner, connection)
+    batch.pmtiles_options = batch.pmtiles = {}
+    batch.save()
 
     with patch("apps.s3.bulk_pmtiles.httpx.post") as post:
         assert bulk_pmtiles.step(batch) is False

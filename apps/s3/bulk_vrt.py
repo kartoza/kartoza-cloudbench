@@ -933,6 +933,7 @@ def publish_raster_dataset(batch, report=None, built=None):
             "file": portolan.file_of(thumbnail_body),
         }
 
+    os.makedirs(settings.UPLOAD_TEMP_DIR, exist_ok=True)
     publish_dir = Path(tempfile.mkdtemp(dir=settings.UPLOAD_TEMP_DIR))
     try:
         mirror_path = publish_dir / portolan_mosaic.MIRROR_FILENAME

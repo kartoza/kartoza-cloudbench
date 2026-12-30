@@ -51,7 +51,8 @@ def connection(owner):
 
 
 @pytest.fixture
-def s3(settings):
+def s3(settings, tmp_path):
+    settings.UPLOAD_TEMP_DIR = str(tmp_path / "never-created-yet")
     settings.CLOUDNATIVEGIS_URL = "http://cloudnativegis"
     settings.CLOUDNATIVEGIS_API_TOKEN = "cng-token"
     bucket = FakeS3()

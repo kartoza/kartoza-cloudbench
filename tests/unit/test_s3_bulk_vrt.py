@@ -630,7 +630,7 @@ def test_a_failed_tile_is_excluded_not_fatal(tile_batch, s3, scratch):
 
 
 @pytest.mark.django_db
-def test_nothing_converted_fails_the_dataset(tile_batch):
+def test_nothing_converted_fails_the_dataset(tile_batch, s3):
     state = bulk_vrt.publish_raster_dataset(tile_batch)
 
     assert state["state"] == "failed"
