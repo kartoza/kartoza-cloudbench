@@ -827,35 +827,25 @@ def publish(batch, report=None):
     return state
 
 
-def publish_raster_dataset(batch, report=None):
-    """Build and publish the batch's raster dataset: one collection, one STAC item per tile.
+def dataset_layers(batch, s3_client):
+    """(folder, tiles, layers) of the batch's raster dataset, by key.
 
-    A dataset already in the folder (an earlier batch's, e.g. the folder's
-    previous page of files) grows: its tiles stay, the batch's are added, and
-    the VRT, overview and item mirror are rebuilt from them all.
-
-    `report` is called with each step's message.
+    `tiles` as _dataset_tiles gives them, and those with a COG as VRT `layers`.
+    Raises ValueError if the folder holds something else.
     """
-    if batch.connection_id is None:
-        return {"state": FAILED, "message": "The S3 connection was deleted."}
-    owner = batch.owner
-    s3_client = get_s3_client(str(batch.connection_id), owner)
     folder = batch.destination_prefix.rstrip("/")
-    batch_folder = posixpath.dirname(folder)
     if not _is_ours_dataset(s3_client, folder):
-        return {
-            "state": FAILED,
-            "message": f'"{folder}" already holds something else than a raster dataset.',
-        }
+        raise ValueError(f'"{folder}" already holds something else than a raster dataset.')
     tiles = _dataset_tiles(batch, s3_client, folder, existing_dataset(s3_client, folder))
-    if not tiles:
-        return {"state": FAILED, "message": "No dataset: nothing converted."}
-
     layers = sorted(
         (layer for layer in map(_tile_layer, tiles) if layer), key=lambda layer: layer["key"]
     )
+    return folder, tiles, layers
+
+
+def _build_dataset_vrt(s3_client, folder, layers, step):
+    """Build and upload the dataset's VRT and overview here; as CloudNativeGIS's `built`."""
     vrt_name = f"{posixpath.basename(folder)}.vrt"
-    step = _steps(report, len(layers))
     step("read")
     body, covered, left_out, _extents, headers = build_vrt(
         s3_client, layers, f"{folder}/{vrt_name}", vrt_name
@@ -863,12 +853,51 @@ def publish_raster_dataset(batch, report=None):
     step("overview")
     # Uploaded before the VRT that links it.
     body, overview = publish_overview(s3_client, body, f"{folder}/{vrt_name}", headers)
-    overview_name = overview["filename"] if overview else None
-    step("publish")
-    vrt = {"filename": vrt_name, "file": portolan.file_of(body)}
     s3_client.put_object(
         key=f"{folder}/{vrt_name}", body=body, content_type=portolan_mosaic.VRT_MEDIA_TYPE
     )
+    return {
+        "vrt": {"filename": vrt_name, "file": portolan.file_of(body)},
+        "overview": overview,
+        "covered": len(covered),
+        "leftOut": [
+            {"name": posixpath.relpath(layer["key"], folder), "reason": reason}
+            for layer, reason in left_out
+        ],
+    }
+
+
+def publish_raster_dataset(batch, report=None, built=None):
+    """Build and publish the batch's raster dataset: one collection, one STAC item per tile.
+
+    A dataset already in the folder (an earlier batch's, e.g. the folder's
+    previous page of files) grows: its tiles stay, the batch's are added, and
+    the VRT, overview and item mirror are rebuilt from them all.
+
+    `built` is the VRT and overview CloudNativeGIS already built and uploaded
+    (see bulk_dataset): {vrt, overview, covered, leftOut}. Without it they are
+    built here. `report` is called with each step's message.
+    """
+    if batch.connection_id is None:
+        return {"state": FAILED, "message": "The S3 connection was deleted."}
+    owner = batch.owner
+    s3_client = get_s3_client(str(batch.connection_id), owner)
+    try:
+        folder, tiles, layers = dataset_layers(batch, s3_client)
+    except ValueError as exc:
+        return {"state": FAILED, "message": str(exc)}
+    batch_folder = posixpath.dirname(folder)
+    if not tiles:
+        return {"state": FAILED, "message": "No dataset: nothing converted."}
+
+    step = _steps(report, len(layers))
+    if built is None:
+        built = _build_dataset_vrt(s3_client, folder, layers, step)
+    step("publish")
+    vrt, overview = built["vrt"], built["overview"]
+    vrt_name = vrt["filename"]
+    overview_name = overview["filename"] if overview else None
+    titles = {posixpath.relpath(layer["key"], folder): layer["title"] for layer in layers}
 
     title = portolan.prettify(posixpath.basename(folder))
     license_id = portolan.normalize_license(batch.license)
@@ -996,13 +1025,16 @@ def publish_raster_dataset(batch, report=None):
         "folder": folder,
         "key": f"{folder}/collection.json",
         "count": len(collection_tiles),
-        "leftOut": [{"name": layer["title"], "reason": reason} for layer, reason in left_out],
+        "leftOut": [
+            {"name": titles.get(item["name"], item["name"]), "reason": item["reason"]}
+            for item in built["leftOut"]
+        ],
     }
     if overview:
         state["overview"] = f"{folder}/{overview['filename']}"
     state["message"] = f"Dataset of {len(collection_tiles)} tiles: {state['key']}"
     if overview:
         state["message"] += ", with a low-resolution overview"
-    if len(covered) < len(layers):
-        state["message"] += f" ({len(layers) - len(covered)} left out of the VRT: not alike)"
+    if built["leftOut"]:
+        state["message"] += f" ({len(built['leftOut'])} left out of the VRT: not alike)"
     return state

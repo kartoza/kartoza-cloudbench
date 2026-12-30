@@ -194,9 +194,10 @@ def _since(state):
 
 def _submit(batch, state):
     dataset = batch.raster_dataset or {}
-    if dataset.get("state") in ACTIVE:
+    # Its VRT is all they need: built, its catalog may still be to write.
+    if dataset.get("state") in ACTIVE and not dataset.get("built"):
         return True
-    if dataset.get("state") != DONE:
+    if dataset.get("state") != DONE and not dataset.get("built"):
         return _fail(batch, "No PMTiles: the raster dataset wasn't built.")
     if batch.connection_id is None:
         return _fail(batch, "The S3 connection was deleted.")

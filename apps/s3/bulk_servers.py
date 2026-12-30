@@ -150,7 +150,7 @@ def _start(batch):
 
 
 def _busy_ids(batch):
-    """The pks of the batch's servers a layer - or its PMTiles - is running on."""
+    """The pks of the batch's servers a layer, its VRT or its PMTiles is running on."""
     busy = set(
         CngLiteJob.objects.filter(
             instance_server__batch=batch, status__in=ACTIVE_CNG_LITE_JOB_STATUSES
@@ -159,11 +159,22 @@ def _busy_ids(batch):
     pmtiles = batch.pmtiles or {}
     if pmtiles.get("state") == BUILDING and pmtiles.get("server"):
         busy.add(pmtiles["server"])
+    dataset = batch.raster_dataset or {}
+    if dataset.get("cngJobId") and dataset.get("server"):
+        busy.add(dataset["server"])
     return busy
 
 
-def _wants_one_for_pmtiles(batch):
-    """Whether the batch still has PMTiles to draw (see apps.s3.bulk_pmtiles)."""
+def _wants_one_after_layers(batch):
+    """Whether the batch still has a VRT to build or PMTiles to draw.
+
+    See apps.s3.bulk_dataset and apps.s3.bulk_pmtiles.
+    """
+    if (
+        batch.status == CngLiteBatch.Status.RUNNING
+        and (batch.raster_dataset or {}).get("state") == PENDING
+    ):
+        return True
     return bool(batch.pmtiles_options) and (batch.pmtiles or {}).get("state") == PENDING
 
 
@@ -197,13 +208,14 @@ def release_idle(batch):
     For when no layer is waiting for a server any more: whatever isn't busy
     now isn't needed, and is billed until it's gone. A server being started
     goes too. Those the user wants kept (not auto_destroy) are left running.
-    A batch with PMTiles still to draw keeps one, ready ones first, once
-    nothing else is busy and none of those kept is ready - for them.
+    A batch with a raster dataset's VRT still to build, or PMTiles to draw,
+    keeps one for them, ready ones first, once nothing else is busy and none
+    of those kept is ready.
     """
     busy = _busy_ids(batch)
     keep = (
         not busy
-        and _wants_one_for_pmtiles(batch)
+        and _wants_one_after_layers(batch)
         and not batch.servers.filter(status=Status.READY, auto_destroy=False).exists()
     )
     idle = sorted(

@@ -258,6 +258,9 @@ CLOUDNATIVEGIS_BULK_MAX_SERVERS = max(
 
 # The most files of a folder a bulk upload lists
 CLOUDNATIVEGIS_BULK_MAX_FILES = max(1, int(os.environ.get("CLOUDNATIVEGIS_BULK_MAX_FILES", "1000")))
+# How long CloudNativeGIS may take to build a bulk upload's raster dataset's VRT
+# and overview (seconds), before CloudBench builds them itself (apps.s3.bulk_dataset).
+CLOUDNATIVEGIS_VRT_TIMEOUT = max(60, int(os.environ.get("CLOUDNATIVEGIS_VRT_TIMEOUT", "3600")))
 # PMTiles of a bulk upload's raster dataset (apps.s3.bulk_pmtiles): how long
 # CloudNativeGIS may take to draw them (seconds; its presigned URLs last that
 # long, at most 7 days), and the multipart upload's part size and how many

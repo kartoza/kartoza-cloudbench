@@ -98,7 +98,7 @@ reason. Options:
 
 - **License** (and license URL for "other"), applied to every layer - the same
   choice as the Upload dialog.
-- **Where the layers go** (`destination`): the top level of the bucket
+- **Save layers to** (`destination`): the top level of the bucket
   (`<name>/`, where the layers of other uploads are - the dialog's default),
   beside each file (`<folder>/<name>/`), or into a chosen folder. The staged
   copy of each original goes to the `sources/` next to where the layer goes, as

@@ -1,13 +1,16 @@
 """Admin registration for S3 connections and CloudNativeGIS Lite jobs."""
 
 from django.contrib import admin, messages
-from django.http import HttpResponseNotAllowed, HttpResponseRedirect
+from django.core.exceptions import PermissionDenied
+from django.http import Http404, HttpResponseNotAllowed, HttpResponseRedirect, JsonResponse
+from django.template.response import TemplateResponse
 from django.urls import path, reverse
 
 from apps.core.admin import mask_secret
 from apps.core.geohosting import GeoHostingError
 
-from . import bulk
+from . import bulk, portolan_verify
+from .client import get_s3_client
 from .cng_lite import sweep_conversions
 from .models import CngLiteBatch, CngLiteJob, CngLiteJobLog, CngLiteServer, S3Connection
 
@@ -15,6 +18,8 @@ from .models import CngLiteBatch, CngLiteJob, CngLiteJobLog, CngLiteServer, S3Co
 @admin.register(S3Connection)
 class S3ConnectionAdmin(admin.ModelAdmin):
     verbose_name = "S3 Connection"
+    # Adds the "Verify checksums" button (verify_checksums_view).
+    change_form_template = "admin/cloudbench_s3/s3connection/change_form.html"
     list_display = [
         "name",
         "owner",
@@ -41,6 +46,63 @@ class S3ConnectionAdmin(admin.ModelAdmin):
     @admin.display(description="Secret key")
     def masked_secret_key(self, obj: S3Connection) -> str:
         return mask_secret(obj.secret_key)
+
+    def get_urls(self):
+        verify = path(
+            "<path:object_id>/verify-checksums/",
+            self.admin_site.admin_view(self.verify_checksums_view),
+            name="cloudbench_s3_s3connection_verify",
+        )
+        return [verify, *super().get_urls()]
+
+    def verify_checksums_view(self, request, object_id):
+        """Check the bucket's published layers against their recorded checksums.
+
+        GET is the page, listing the layers. It then POSTs {folder, action} for
+        one layer at a time - so a large bucket is never one long request:
+        "verify" it, or "record" checksums for one published before they existed.
+        """
+        connection = self.get_object(request, object_id)
+        if connection is None:
+            raise Http404("No such S3 connection.")
+        if not self.has_view_permission(request, connection):
+            raise PermissionDenied
+        client = get_s3_client(str(connection.pk), connection.owner)
+        can_record = self.has_change_permission(request, connection)
+        if request.method == "POST":
+            return self._check_layer(request, client, can_record)
+        if request.method != "GET":
+            return HttpResponseNotAllowed(["GET", "POST"])
+        return TemplateResponse(
+            request,
+            "admin/cloudbench_s3/s3connection/verify_checksums.html",
+            {
+                **self.admin_site.each_context(request),
+                "title": "Verify checksums",
+                "opts": self.opts,
+                "original": connection,
+                "layers": portolan_verify.catalog_layers(client),
+                "can_record": can_record,
+            },
+        )
+
+    @staticmethod
+    def _check_layer(request, client, can_record):
+        folder = request.POST.get("folder", "").strip().strip("/")
+        action = request.POST.get("action", "verify")
+        if not folder or action not in ("verify", "record"):
+            return JsonResponse({"error": "A folder and an action are required."}, status=400)
+        if action == "verify":
+            return JsonResponse(portolan_verify.verify_layer(client, folder))
+        if not can_record:
+            raise PermissionDenied
+        try:
+            return JsonResponse(portolan_verify.record_checksums(client, folder))
+        except portolan_verify.AlreadyRecorded:
+            return JsonResponse(
+                {"error": "This layer already has checksums; re-publish it to replace them."},
+                status=409,
+            )
 
 
 class CngLiteJobLogInline(admin.TabularInline):

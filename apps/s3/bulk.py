@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from . import (
     background,
+    bulk_dataset,
     bulk_pmtiles,
     bulk_servers,
     bulk_vrt,
@@ -550,8 +551,15 @@ def step_batch(batch_id):
     ).exists():
         return True
     if batch.status == CngLiteBatch.Status.RUNNING:
+        if bulk_dataset.step(batch):
+            return True
+        if batch.raster_dataset.get("built"):
+            # They only need its VRT: they start before the catalog is written.
+            bulk_pmtiles.step(batch)
         _publish_raster_dataset(batch)
         _publish_vrt(batch)
+    else:
+        bulk_dataset.cancel(batch)
     if bulk_pmtiles.step(batch):
         return True
     if batch.on_demand and bulk_servers.stopping(batch):
@@ -626,7 +634,13 @@ def _publish_raster_dataset(batch):
 
     Claimed by whoever sets it `building`, so it is built once; whatever
     goes wrong is the dataset's alone - a tile that failed just isn't in it.
+    Only its catalog is left to write if CloudNativeGIS built its VRT (see
+    bulk_dataset): it's this batch's coordinator's already.
     """
+    built = batch.raster_dataset.get("built")
+    if built:
+        _publish_dataset(batch, built)
+        return
     if batch.raster_dataset.get("state") != bulk_vrt.PENDING:
         return
     claimed = CngLiteBatch.objects.filter(
@@ -635,10 +649,15 @@ def _publish_raster_dataset(batch):
         raster_dataset={"state": bulk_vrt.BUILDING, "message": "Building the dataset"},
         updated_at=timezone.now(),
     )
-    if not claimed:
-        return
+    if claimed:
+        _publish_dataset(batch, None)
+
+
+def _publish_dataset(batch, built):
     try:
-        state = bulk_vrt.publish_raster_dataset(batch, report=_reporter(batch, "raster_dataset"))
+        state = bulk_vrt.publish_raster_dataset(
+            batch, report=_reporter(batch, "raster_dataset"), built=built
+        )
     except Exception as exc:
         logger.exception("Bulk upload %s: couldn't build its raster dataset", batch.id)
         state = {"state": bulk_vrt.FAILED, "message": f"Couldn't build the dataset: {exc}"}
@@ -909,7 +928,11 @@ def resume_batches():
         if batch.vrt.get("state") == bulk_vrt.BUILDING:
             # Interrupted partway: nothing else is building it now.
             CngLiteBatch.objects.filter(pk=batch.pk).update(vrt={"state": bulk_vrt.PENDING})
-        if batch.raster_dataset.get("state") == bulk_vrt.BUILDING:
+        # Not one CloudNativeGIS is building, or built: that's carried on with.
+        dataset = batch.raster_dataset
+        if dataset.get("state") == bulk_vrt.BUILDING and not (
+            dataset.get("cngJobId") or dataset.get("built")
+        ):
             CngLiteBatch.objects.filter(pk=batch.pk).update(
                 raster_dataset={"state": bulk_vrt.PENDING}
             )

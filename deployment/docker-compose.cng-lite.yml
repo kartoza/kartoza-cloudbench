@@ -35,6 +35,12 @@ services:
       # Shared with Django's CLOUDNATIVEGIS_API_TOKEN — see .env. Left
       # blank, no auth is enforced (see app/auth.py).
       LITE_API_TOKEN: ${CLOUDNATIVEGIS_API_TOKEN:-}
+      # Keeps COGs on disk, so drawing a raster dataset's PMTiles doesn't
+      # download them again. A 1,700-tile dataset takes about 100 GB.
+      LITE_COG_CACHE_DIR: /var/cache/cng-cogs
+      LITE_COG_CACHE_MAX_GB: ${CLOUDNATIVEGIS_COG_CACHE_MAX_GB:-200}
+    volumes:
+      - cng_cog_cache:/var/cache/cng-cogs
     ports:
       - "127.0.0.1:${CLOUDNATIVEGIS_LITE_PORT:-8100}:8000"
     # So it can call back a host-run Django (CLOUDNATIVEGIS_CALLBACK_URL=
@@ -48,3 +54,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+
+volumes:
+  cng_cog_cache:

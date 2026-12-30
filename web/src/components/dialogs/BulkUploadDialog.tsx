@@ -7,6 +7,7 @@ import {
   Button,
   Center,
   Checkbox,
+  Collapse,
   FormControl,
   FormLabel,
   HStack,
@@ -37,7 +38,9 @@ import {
 import {
   FiAlertCircle,
   FiCheckCircle,
+  FiChevronDown,
   FiChevronRight,
+  FiChevronUp,
   FiCircle,
   FiFolder,
   FiLayers,
@@ -244,10 +247,6 @@ function FolderStep({
     <>
       <ModalBody py={4}>
         <VStack align="stretch" spacing={3}>
-          <Text fontSize="sm" color="gray.600">
-            Pick the folder the layers were uploaded to. Every layer CloudBench can convert in it is processed; you
-            review the list next.
-          </Text>
           {connections.length > 1 && (
             <FormControl>
               <FormLabel fontSize="sm">Read the layers from</FormLabel>
@@ -523,9 +522,8 @@ function ReviewStep({
             {(preview.truncated || pages.length > 0) && (
               <HStack justify="space-between" mb={2} spacing={3} data-testid="bulk-pages">
                 <Text fontSize="xs" color="orange.600">
-                  This folder holds more than {limits.maxFiles} files. Files {pages.length * limits.maxFiles + 1}–
-                  {pages.length * limits.maxFiles + preview.files.length} are listed: convert them, then come back
-                  for the next ones.
+                  Showing files {pages.length * limits.maxFiles + 1}–
+                  {pages.length * limits.maxFiles + preview.files.length}. Convert these first, then the next.
                 </Text>
                 <HStack spacing={2} flexShrink={0}>
                   <Button
@@ -638,8 +636,8 @@ function ReviewStep({
 
               <FormControl>
                 <FormLabel fontSize="sm">
-                  Where the layers go
-                  {acrossBuckets && ` in ${connectionName(connections, connectionId)}`}
+                  Save layers to
+                  {acrossBuckets && ` ${connectionName(connections, connectionId)}`}
                 </FormLabel>
                 <RadioGroup
                   value={destination}
@@ -660,19 +658,19 @@ function ReviewStep({
                         [
                           'root',
                           'Top level of the bucket',
-                          'Like other layers: each one in a folder at the top, e.g. <name>/',
+                          '<name>/',
                         ],
                         [
                           'beside',
                           'Beside each file',
                           acrossBuckets
-                            ? `Each layer in a folder at the same path in ${connectionName(connections, connectionId)}, e.g. ${prefix}<name>/`
-                            : `Each layer in a folder next to its source file, inside ${prefix}, e.g. ${prefix}<name>/`,
+                            ? `Same path as the source file, e.g. ${prefix}<name>/`
+                            : `Next to the source file, e.g. ${prefix}<name>/`,
                         ],
                         [
                           'folder',
                           'Into one folder',
-                          'Each layer in a folder inside the one you name, e.g. <folder>/<name>/',
+                          '<folder>/<name>/',
                         ],
                       ] as const
                     ).map(([value, label, hint]) => (
@@ -862,11 +860,10 @@ function ReviewStep({
                     isDisabled={chosenRasters < 2}
                     onChange={(e) => setCreateVrt(e.target.checked)}
                   >
-                    Also publish a VRT of the {chosenRasters} GeoTIFFs
+                    Publish a VRT
                   </Checkbox>
                   <Text fontSize="xs" color="gray.500" pl={6}>
-                    One more collection that opens every converted GeoTIFF as a single raster, e.g. in QGIS. The layers
-                    stay separate.
+                    Opens all the GeoTIFFs as one raster, e.g. in QGIS.
                   </Text>
                   {makesVrt && (
                     <Input
@@ -891,14 +888,11 @@ function ReviewStep({
                     onChange={(e) => setDrawPmtiles(e.target.checked)}
                     data-testid="bulk-pmtiles"
                   >
-                    Also draw the dataset as PMTiles, for viewing fast at every zoom
+                    Generate PMTiles
                   </Checkbox>
                   <Text fontSize="xs" color="gray.500" pl={6}>
-                    Coloured map tiles of the whole dataset, drawn once it is built
-                    {limits?.onDemand
-                      ? " on one of the batch's servers: pick one with enough disk, about twice the tiles' size."
-                      : '.'}{' '}
-                    The values stay in the GeoTIFFs.
+                    Coloured map tiles for fast viewing, made after the dataset.
+                    {limits?.onDemand && ' Pick a server with enough disk.'}
                   </Text>
                   {makesPmtiles && (
                     <PmtilesFields
@@ -960,107 +954,126 @@ function PmtilesFields({
   onSteps: (steps: boolean) => void
   valid: boolean
 }) {
+  const [showAdvanced, setShowAdvanced] = useState(false)
   const update = (index: number, change: Partial<RampRow>) =>
     onRows(rows.map((row, i) => (i === index ? { ...row, ...change } : row)))
   return (
-    <VStack align="stretch" spacing={2} mt={2} pl={6} data-testid="bulk-pmtiles-fields">
-      <HStack spacing={2}>
-        <Select
-          size="sm"
-          value={zoom}
-          onChange={(e) => onZoom(Number(e.target.value))}
-          aria-label="Top zoom"
-          borderRadius="lg"
-        >
-          {PMTILES_ZOOM_CHOICES.map((choice) => (
-            <option key={choice.value} value={choice.value}>
-              {choice.label}
-            </option>
-          ))}
-        </Select>
-        <Select
-          size="sm"
-          w="32"
-          value={format}
-          onChange={(e) => onFormat(e.target.value as 'webp' | 'png')}
-          aria-label="Tile format"
-          borderRadius="lg"
-        >
-          <option value="webp">WebP</option>
-          <option value="png">PNG</option>
-        </Select>
-      </HStack>
-      <Text fontSize="xs" color="gray.500">
-        Each zoom up has four times the tiles: the top zoom takes most of the time and space.
-      </Text>
-      <Text fontSize="xs" fontWeight="medium" color="gray.700">
-        Colours, from each value up (in the raster&apos;s own units)
-      </Text>
-      {rows.map((row, index) => (
-        <HStack key={index} spacing={2}>
-          <Input
-            size="sm"
-            w="24"
-            type="number"
-            step="any"
-            value={row.value}
-            onChange={(e) => update(index, { value: e.target.value })}
-            aria-label={`Stop ${index + 1} value`}
-            borderRadius="lg"
-          />
-          <Input
-            size="sm"
-            w="12"
-            p={0.5}
-            type="color"
-            value={row.color}
-            onChange={(e) => update(index, { color: e.target.value })}
-            aria-label={`Stop ${index + 1} colour`}
-            borderRadius="lg"
-          />
-          <Input
-            size="sm"
-            w="20"
-            type="number"
-            min={0}
-            max={100}
-            value={row.opacity}
-            onChange={(e) => update(index, { opacity: e.target.value })}
-            aria-label={`Stop ${index + 1} opacity`}
-            borderRadius="lg"
-          />
+    <Box mt={1} pl={6} data-testid="bulk-pmtiles-fields">
+      <Button
+        size="xs"
+        variant="ghost"
+        leftIcon={showAdvanced ? <FiChevronUp /> : <FiChevronDown />}
+        onClick={() => setShowAdvanced(!showAdvanced)}
+        aria-expanded={showAdvanced}
+      >
+        Advanced settings: colours and zoom
+      </Button>
+      {!valid && !showAdvanced && (
+        <Text fontSize="xs" color="red.600">
+          Give every colour a value, each above the one before.
+        </Text>
+      )}
+      <Collapse in={showAdvanced} animateOpacity>
+        <VStack align="stretch" spacing={2} mt={2}>
+          <HStack spacing={2}>
+            <Select
+              size="sm"
+              value={zoom}
+              onChange={(e) => onZoom(Number(e.target.value))}
+              aria-label="Top zoom"
+              borderRadius="lg"
+            >
+              {PMTILES_ZOOM_CHOICES.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </Select>
+            <Select
+              size="sm"
+              w="32"
+              value={format}
+              onChange={(e) => onFormat(e.target.value as 'webp' | 'png')}
+              aria-label="Tile format"
+              borderRadius="lg"
+            >
+              <option value="webp">WebP</option>
+              <option value="png">PNG</option>
+            </Select>
+          </HStack>
           <Text fontSize="xs" color="gray.500">
-            % opaque
+            Each zoom up has four times the tiles: the top zoom takes most of the time and space.
           </Text>
-          <IconButton
-            size="xs"
-            variant="ghost"
-            icon={<FiX />}
-            aria-label={`Remove stop ${index + 1}`}
-            isDisabled={rows.length <= 2}
-            onClick={() => onRows(rows.filter((_, i) => i !== index))}
-          />
-        </HStack>
-      ))}
-      <HStack spacing={3}>
-        <Button
-          size="xs"
-          variant="ghost"
-          leftIcon={<FiPlus />}
-          onClick={() => onRows([...rows, { ...rows[rows.length - 1], value: '' }])}
-        >
-          Add a colour
-        </Button>
-        <Checkbox size="sm" isChecked={steps} onChange={(e) => onSteps(e.target.checked)}>
-          Steps, not blended
-        </Checkbox>
-      </HStack>
-      <Text fontSize="xs" color={valid ? 'gray.500' : 'red.600'}>
-        {valid
-          ? 'Values beyond the first and last colours take those colours; nodata is transparent.'
-          : 'Give every colour a value, each above the one before.'}
-      </Text>
-    </VStack>
+          <Text fontSize="xs" fontWeight="medium" color="gray.700">
+            Colours, from each value up (in the raster&apos;s own units)
+          </Text>
+          {rows.map((row, index) => (
+            <HStack key={index} spacing={2}>
+              <Input
+                size="sm"
+                w="24"
+                type="number"
+                step="any"
+                value={row.value}
+                onChange={(e) => update(index, { value: e.target.value })}
+                aria-label={`Stop ${index + 1} value`}
+                borderRadius="lg"
+              />
+              <Input
+                size="sm"
+                w="12"
+                p={0.5}
+                type="color"
+                value={row.color}
+                onChange={(e) => update(index, { color: e.target.value })}
+                aria-label={`Stop ${index + 1} colour`}
+                borderRadius="lg"
+              />
+              <Input
+                size="sm"
+                w="20"
+                type="number"
+                min={0}
+                max={100}
+                value={row.opacity}
+                onChange={(e) => update(index, { opacity: e.target.value })}
+                aria-label={`Stop ${index + 1} opacity`}
+                borderRadius="lg"
+              />
+              <Text fontSize="xs" color="gray.500">
+                % opaque
+              </Text>
+              <IconButton
+                size="xs"
+                variant="ghost"
+                icon={<FiX />}
+                aria-label={`Remove stop ${index + 1}`}
+                isDisabled={rows.length <= 2}
+                onClick={() => onRows(rows.filter((_, i) => i !== index))}
+              />
+            </HStack>
+          ))}
+          <HStack spacing={3}>
+            <Button
+              size="xs"
+              variant="ghost"
+              leftIcon={<FiPlus />}
+              onClick={() => onRows([...rows, { ...rows[rows.length - 1], value: '' }])}
+            >
+              Add a colour
+            </Button>
+            <Checkbox size="sm" isChecked={steps} onChange={(e) => onSteps(e.target.checked)}>
+              Steps, not blended
+            </Checkbox>
+          </HStack>
+          <Text fontSize="xs" color={valid ? 'gray.500' : 'red.600'}>
+            {valid
+              ? 'Values beyond the first and last colours take those colours; nodata is transparent.'
+              : 'Give every colour a value, each above the one before.'}
+          </Text>
+        </VStack>
+      </Collapse>
+    </Box>
   )
 }
 

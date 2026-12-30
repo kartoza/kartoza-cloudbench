@@ -114,6 +114,16 @@ holds `background.exclusive(id)` first and checks it's still active, so a
 waiting task and the resume never run one job twice. Run one worker only.
 Tests patch `apps.s3.background.threading.Thread`.
 
+VRT of a raster dataset (`apps/s3/bulk_dataset.py`): once a batch's layers are
+done, CloudNativeGIS's `/api/v1/raster-vrt` builds the VRT and overview from
+presigned COG URLs and uploads them; it's polled as a coordinator step (state
+in `batch.raster_dataset`: `cngJobId`, then `built`). The PMTiles are started
+as soon as it's built, then CloudBench writes the catalog
+(`bulk_vrt.publish_raster_dataset(built=...)`). On demand it uses the server
+`release_idle` keeps. No server, no endpoint, a failed job or past
+`CLOUDNATIVEGIS_VRT_TIMEOUT` (3600): CloudBench builds it itself, as it also
+does for the admin's rebuild and for a separate VRT collection (`create_vrt`).
+
 PMTiles of a raster dataset (`apps/s3/bulk_pmtiles.py`): a bulk upload asked
 for them (`pmtiles_options`: colour ramp, zooms, WebP/PNG) gets them once its
 dataset is built, as one more coordinator step (`step`, never waiting; state

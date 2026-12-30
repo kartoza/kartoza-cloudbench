@@ -7,8 +7,9 @@ from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError
+from django.contrib.auth.models import Permission
 from django.core.management import CommandError, call_command
-from rest_framework.test import APIClient
+from django.urls import reverse
 
 from apps.s3 import portolan, portolan_verify
 from apps.s3.models import S3Connection
@@ -160,35 +161,62 @@ def connection(owner):
     )
 
 
-@pytest.mark.django_db
-def test_api_lists_layers_and_verifies_one_at_a_time(owner, connection):
-    api = APIClient()
-    api.force_authenticate(user=owner)
+@pytest.fixture
+def verify_url(connection):
+    return reverse("admin:cloudbench_s3_s3connection_verify", args=[connection.pk])
+
+
+def test_admin_links_to_the_page(admin_client, connection, verify_url):
+    page = admin_client.get(
+        reverse("admin:cloudbench_s3_s3connection_change", args=[connection.pk])
+    )
+    assert verify_url in page.content.decode()
+
+
+def test_admin_lists_layers_and_verifies_one_at_a_time(admin_client, verify_url):
     bucket = published_bucket()
     bucket.objects["roads/roads.parquet"] = b"changed"
 
-    with patch("apps.s3.views.get_s3_client", return_value=bucket):
-        layers = api.get(f"/api/s3/portolan/layers/{connection.id}").json()["layers"]
-        roads = api.post(
-            f"/api/s3/portolan/verify/{connection.id}", {"folder": "roads"}, format="json"
-        ).json()
-        missing_folder = api.post(f"/api/s3/portolan/verify/{connection.id}", {}, format="json")
+    with patch("apps.s3.admin.get_s3_client", return_value=bucket):
+        page = admin_client.get(verify_url)
+        roads = admin_client.post(verify_url, {"folder": "roads"})
+        no_folder = admin_client.post(verify_url, {})
+        bad_action = admin_client.post(verify_url, {"folder": "roads", "action": "x"})
 
-    assert [layer["folder"] for layer in layers] == ["roads", "old"]
-    assert roads["status"] == "mismatch"
-    assert missing_folder.status_code == 400
+    assert [layer["folder"] for layer in page.context["layers"]] == ["roads", "old"]
+    assert "Verify again" in page.content.decode()
+    assert roads.json()["status"] == "mismatch"
+    assert no_folder.status_code == bad_action.status_code == 400
 
 
-@pytest.mark.django_db
-def test_api_rejects_another_users_connection(django_user_model, connection):
-    api = APIClient()
-    api.force_authenticate(user=django_user_model.objects.create(username="someone-else"))
+def test_admin_uses_the_owners_connection(admin_client, connection, verify_url):
+    with patch("apps.s3.admin.get_s3_client", return_value=published_bucket()) as get_client:
+        admin_client.get(verify_url)
+    get_client.assert_called_once_with(str(connection.pk), connection.owner)
 
-    response = api.post(
-        f"/api/s3/portolan/verify/{connection.id}", {"folder": "roads"}, format="json"
-    )
 
-    assert response.status_code == 404
+def test_admin_records_checksums_once(admin_client, verify_url):
+    bucket = published_bucket()
+    with patch("apps.s3.admin.get_s3_client", return_value=bucket):
+        first = admin_client.post(verify_url, {"folder": "old", "action": "record"})
+        again = admin_client.post(verify_url, {"folder": "old", "action": "record"})
+
+    assert first.status_code == 200 and first.json()["status"] == "ok"
+    assert again.status_code == 409
+
+
+def test_admin_page_needs_permission(client, django_user_model, verify_url):
+    """Viewing is enough to verify, not to record; other users get nothing."""
+    staff = django_user_model.objects.create(username="staff", is_staff=True)
+    client.force_login(staff)
+    with patch("apps.s3.admin.get_s3_client", return_value=published_bucket()):
+        assert client.get(verify_url).status_code == 403
+        staff.user_permissions.add(Permission.objects.get(codename="view_s3connection"))
+        assert client.post(verify_url, {"folder": "roads"}).status_code == 200
+        record = client.post(verify_url, {"folder": "old", "action": "record"})
+        assert record.status_code == 403
+        client.force_login(django_user_model.objects.create(username="not-staff"))
+        assert client.get(verify_url).status_code == 302
 
 
 @pytest.mark.django_db
@@ -248,23 +276,6 @@ def test_record_writes_nothing_when_a_file_is_missing():
     assert result["status"] == "mismatch"
     assert {file["key"] for file in result["files"]} == {"old/old.pmtiles"}
     assert bucket.objects["old/collection.json"] == collection_before
-
-
-@pytest.mark.django_db
-def test_api_records_checksums_once(owner, connection):
-    api = APIClient()
-    api.force_authenticate(user=owner)
-    bucket = published_bucket()
-    url = f"/api/s3/portolan/record/{connection.id}"
-
-    with patch("apps.s3.views.get_s3_client", return_value=bucket):
-        first = api.post(url, {"folder": "old"}, format="json")
-        again = api.post(url, {"folder": "old"}, format="json")
-        no_folder = api.post(url, {}, format="json")
-
-    assert first.status_code == 200 and first.json()["status"] == "ok"
-    assert again.status_code == 409
-    assert no_folder.status_code == 400
 
 
 @pytest.mark.django_db

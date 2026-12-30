@@ -29,7 +29,6 @@ export type DialogType =
   | 's3connection'
   | 's3upload'
   | 's3bulk'
-  | 's3verify'
   | 'pointcloud'
   | 'qgisproject'
   | 'qgispreview'
