@@ -7,10 +7,12 @@ import {
   Button,
   Center,
   Checkbox,
+  Collapse,
   FormControl,
   FormLabel,
   HStack,
   Icon,
+  IconButton,
   Input,
   Modal,
   ModalBody,
@@ -36,12 +38,16 @@ import {
 import {
   FiAlertCircle,
   FiCheckCircle,
+  FiChevronDown,
   FiChevronRight,
+  FiChevronUp,
   FiCircle,
   FiFolder,
   FiLayers,
   FiMinusCircle,
+  FiPlus,
   FiRefreshCw,
+  FiX,
   FiXCircle,
 } from 'react-icons/fi'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -63,8 +69,8 @@ import {
   type BulkJob,
   type BulkDestination,
   type BulkOptions,
-  type BulkVrt,
   type OnExists,
+  type PmtilesColorStop,
 } from '../../api/bulk'
 import {
   KIND_COLORS,
@@ -91,6 +97,49 @@ const PRECISION_CHOICES = [
   { value: '0.01', label: 'Within ±0.01' },
   { value: '0.1', label: 'Within ±0.1' },
 ]
+
+// The PMTiles' top zoom: how fine their pixels are (at the equator; less towards the poles).
+const PMTILES_ZOOM_CHOICES = [
+  { value: 12, label: 'Zoom 12 (~38 m per pixel)' },
+  { value: 13, label: 'Zoom 13 (~19 m per pixel)' },
+  { value: 14, label: 'Zoom 14 (~10 m per pixel)' },
+  { value: 15, label: 'Zoom 15 (~5 m per pixel)' },
+  { value: 16, label: 'Zoom 16 (~2.4 m per pixel)' },
+  { value: 17, label: 'Zoom 17 (~1.2 m per pixel)' },
+  { value: 18, label: 'Zoom 18 (~0.6 m per pixel)' },
+]
+
+// A colour stop as typed: its value, colour, and opacity in percent.
+interface RampRow {
+  value: string
+  color: string
+  opacity: string
+}
+
+// Water depth in metres, light to dark blue; dry (0) transparent.
+const DEFAULT_RAMP: RampRow[] = [
+  { value: '0', color: '#c6dbef', opacity: '0' },
+  { value: '0.1', color: '#c6dbef', opacity: '100' },
+  { value: '0.5', color: '#6baed6', opacity: '100' },
+  { value: '1', color: '#2171b5', opacity: '100' },
+  { value: '2', color: '#08306b', opacity: '100' },
+]
+
+// The typed stops as the API takes them, or null while they aren't a ramp yet.
+function colorRamp(rows: RampRow[]): PmtilesColorStop[] | null {
+  if (rows.length < 2) return null
+  const stops: PmtilesColorStop[] = []
+  for (const row of rows) {
+    const value = Number(row.value)
+    const opacity = Number(row.opacity)
+    if (row.value.trim() === '' || !Number.isFinite(value)) return null
+    if (!Number.isFinite(opacity) || opacity < 0 || opacity > 100) return null
+    if (stops.length && value <= stops[stops.length - 1].value) return null
+    const alpha = Math.round((opacity / 100) * 255)
+    stops.push({ value, color: alpha === 255 ? row.color : `${row.color}${alpha.toString(16).padStart(2, '0')}` })
+  }
+  return stops
+}
 
 // A folder as a key prefix: no leading slash, one trailing slash, "" for the bucket.
 function folderPrefix(path: string): string {
@@ -198,10 +247,6 @@ function FolderStep({
     <>
       <ModalBody py={4}>
         <VStack align="stretch" spacing={3}>
-          <Text fontSize="sm" color="gray.600">
-            Pick the folder the layers were uploaded to. Every layer CloudBench can convert in it is processed; you
-            review the list next.
-          </Text>
           {connections.length > 1 && (
             <FormControl>
               <FormLabel fontSize="sm">Read the layers from</FormLabel>
@@ -341,6 +386,12 @@ function ReviewStep({
   // A VRT of the GeoTIFFs, named after the folder they are in.
   const [createVrt, setCreateVrt] = useState(true)
   const [vrtName, setVrtName] = useState(`${prefix.split('/').filter(Boolean).pop() ?? 'rasters'}-vrt`)
+  // PMTiles of the raster dataset, for viewing fast at every zoom.
+  const [drawPmtiles, setDrawPmtiles] = useState(false)
+  const [pmtilesZoom, setPmtilesZoom] = useState(16)
+  const [pmtilesFormat, setPmtilesFormat] = useState<'webp' | 'png'>('webp')
+  const [rampRows, setRampRows] = useState<RampRow[]>(DEFAULT_RAMP)
+  const [rampSteps, setRampSteps] = useState(false)
   const [concurrency, setConcurrency] = useState(2)
 
   const convertible = useMemo(() => (preview?.files ?? []).filter((file) => file.kind), [preview])
@@ -386,11 +437,16 @@ function ReviewStep({
   const rasters = convertible.filter((file) => file.kind === 'cog')
   const chosenRasters = rasters.filter((file) => chosen.has(file.key)).length
   const makesVrt = createVrt && chosenRasters >= 2
+  // Two or more GeoTIFFs going into one folder make a raster dataset.
+  const formsDataset = chosenRasters >= 2 && destination !== 'beside'
+  const makesPmtiles = drawPmtiles && formsDataset
+  const ramp = colorRamp(rampRows)
   const canStart =
     !isPlaceholderData &&
     chosen.size > 0 &&
     (destination !== 'folder' || destinationPrefix.trim() !== '') &&
     (!makesVrt || vrtName.trim() !== '') &&
+    (!makesPmtiles || ramp !== null) &&
     (!limits?.onDemand || pickedServerId !== undefined)
 
   const start = () =>
@@ -411,6 +467,10 @@ function ReviewStep({
       serverTypeId: limits?.onDemand ? pickedServerId : undefined,
       autoDestroy: limits?.onDemand ? autoDestroy : undefined,
       startAfter: startAfter || undefined,
+      pmtiles:
+        makesPmtiles && ramp
+          ? { colorRamp: ramp, steps: rampSteps, maxZoom: pmtilesZoom, format: pmtilesFormat }
+          : null,
     })
 
   if (isLoading) {
@@ -462,9 +522,8 @@ function ReviewStep({
             {(preview.truncated || pages.length > 0) && (
               <HStack justify="space-between" mb={2} spacing={3} data-testid="bulk-pages">
                 <Text fontSize="xs" color="orange.600">
-                  This folder holds more than {limits.maxFiles} files. Files {pages.length * limits.maxFiles + 1}–
-                  {pages.length * limits.maxFiles + preview.files.length} are listed: convert them, then come back
-                  for the next ones.
+                  Showing files {pages.length * limits.maxFiles + 1}–
+                  {pages.length * limits.maxFiles + preview.files.length}. Convert these first, then the next.
                 </Text>
                 <HStack spacing={2} flexShrink={0}>
                   <Button
@@ -577,8 +636,8 @@ function ReviewStep({
 
               <FormControl>
                 <FormLabel fontSize="sm">
-                  Where the layers go
-                  {acrossBuckets && ` in ${connectionName(connections, connectionId)}`}
+                  Save layers to
+                  {acrossBuckets && ` ${connectionName(connections, connectionId)}`}
                 </FormLabel>
                 <RadioGroup
                   value={destination}
@@ -599,19 +658,19 @@ function ReviewStep({
                         [
                           'root',
                           'Top level of the bucket',
-                          'Like other layers: each one in a folder at the top, e.g. <name>/',
+                          '<name>/',
                         ],
                         [
                           'beside',
                           'Beside each file',
                           acrossBuckets
-                            ? `Each layer in a folder at the same path in ${connectionName(connections, connectionId)}, e.g. ${prefix}<name>/`
-                            : `Each layer in a folder next to its source file, inside ${prefix}, e.g. ${prefix}<name>/`,
+                            ? `Same path as the source file, e.g. ${prefix}<name>/`
+                            : `Next to the source file, e.g. ${prefix}<name>/`,
                         ],
                         [
                           'folder',
                           'Into one folder',
-                          'Each layer in a folder inside the one you name, e.g. <folder>/<name>/',
+                          '<folder>/<name>/',
                         ],
                       ] as const
                     ).map(([value, label, hint]) => (
@@ -801,11 +860,10 @@ function ReviewStep({
                     isDisabled={chosenRasters < 2}
                     onChange={(e) => setCreateVrt(e.target.checked)}
                   >
-                    Also publish a VRT of the {chosenRasters} GeoTIFFs
+                    Publish a VRT
                   </Checkbox>
                   <Text fontSize="xs" color="gray.500" pl={6}>
-                    One more collection that opens every converted GeoTIFF as a single raster, e.g. in QGIS. The layers
-                    stay separate.
+                    Opens all the GeoTIFFs as one raster, e.g. in QGIS.
                   </Text>
                   {makesVrt && (
                     <Input
@@ -816,6 +874,37 @@ function ReviewStep({
                       aria-label="VRT name"
                       placeholder="incoming-vrt"
                       borderRadius="lg"
+                    />
+                  )}
+                </FormControl>
+              )}
+
+              {formsDataset && (
+                <FormControl>
+                  <FormLabel fontSize="sm">PMTiles</FormLabel>
+                  <Checkbox
+                    size="sm"
+                    isChecked={drawPmtiles}
+                    onChange={(e) => setDrawPmtiles(e.target.checked)}
+                    data-testid="bulk-pmtiles"
+                  >
+                    Generate PMTiles
+                  </Checkbox>
+                  <Text fontSize="xs" color="gray.500" pl={6}>
+                    Coloured map tiles for fast viewing, made after the dataset.
+                    {limits?.onDemand && ' Pick a server with enough disk.'}
+                  </Text>
+                  {makesPmtiles && (
+                    <PmtilesFields
+                      zoom={pmtilesZoom}
+                      onZoom={setPmtilesZoom}
+                      format={pmtilesFormat}
+                      onFormat={setPmtilesFormat}
+                      rows={rampRows}
+                      onRows={setRampRows}
+                      steps={rampSteps}
+                      onSteps={setRampSteps}
+                      valid={ramp !== null}
                     />
                   )}
                 </FormControl>
@@ -843,8 +932,163 @@ function ReviewStep({
   )
 }
 
+// The PMTiles' top zoom, tile format and colour ramp.
+function PmtilesFields({
+  zoom,
+  onZoom,
+  format,
+  onFormat,
+  rows,
+  onRows,
+  steps,
+  onSteps,
+  valid,
+}: {
+  zoom: number
+  onZoom: (zoom: number) => void
+  format: 'webp' | 'png'
+  onFormat: (format: 'webp' | 'png') => void
+  rows: RampRow[]
+  onRows: (rows: RampRow[]) => void
+  steps: boolean
+  onSteps: (steps: boolean) => void
+  valid: boolean
+}) {
+  const [showAdvanced, setShowAdvanced] = useState(false)
+  const update = (index: number, change: Partial<RampRow>) =>
+    onRows(rows.map((row, i) => (i === index ? { ...row, ...change } : row)))
+  return (
+    <Box mt={1} pl={6} data-testid="bulk-pmtiles-fields">
+      <Button
+        size="xs"
+        variant="ghost"
+        leftIcon={showAdvanced ? <FiChevronUp /> : <FiChevronDown />}
+        onClick={() => setShowAdvanced(!showAdvanced)}
+        aria-expanded={showAdvanced}
+      >
+        Advanced settings: colours and zoom
+      </Button>
+      {!valid && !showAdvanced && (
+        <Text fontSize="xs" color="red.600">
+          Give every colour a value, each above the one before.
+        </Text>
+      )}
+      <Collapse in={showAdvanced} animateOpacity>
+        <VStack align="stretch" spacing={2} mt={2}>
+          <HStack spacing={2}>
+            <Select
+              size="sm"
+              value={zoom}
+              onChange={(e) => onZoom(Number(e.target.value))}
+              aria-label="Top zoom"
+              borderRadius="lg"
+            >
+              {PMTILES_ZOOM_CHOICES.map((choice) => (
+                <option key={choice.value} value={choice.value}>
+                  {choice.label}
+                </option>
+              ))}
+            </Select>
+            <Select
+              size="sm"
+              w="32"
+              value={format}
+              onChange={(e) => onFormat(e.target.value as 'webp' | 'png')}
+              aria-label="Tile format"
+              borderRadius="lg"
+            >
+              <option value="webp">WebP</option>
+              <option value="png">PNG</option>
+            </Select>
+          </HStack>
+          <Text fontSize="xs" color="gray.500">
+            Each zoom up has four times the tiles: the top zoom takes most of the time and space.
+          </Text>
+          <Text fontSize="xs" fontWeight="medium" color="gray.700">
+            Colours, from each value up (in the raster&apos;s own units)
+          </Text>
+          {rows.map((row, index) => (
+            <HStack key={index} spacing={2}>
+              <Input
+                size="sm"
+                w="24"
+                type="number"
+                step="any"
+                value={row.value}
+                onChange={(e) => update(index, { value: e.target.value })}
+                aria-label={`Stop ${index + 1} value`}
+                borderRadius="lg"
+              />
+              <Input
+                size="sm"
+                w="12"
+                p={0.5}
+                type="color"
+                value={row.color}
+                onChange={(e) => update(index, { color: e.target.value })}
+                aria-label={`Stop ${index + 1} colour`}
+                borderRadius="lg"
+              />
+              <Input
+                size="sm"
+                w="20"
+                type="number"
+                min={0}
+                max={100}
+                value={row.opacity}
+                onChange={(e) => update(index, { opacity: e.target.value })}
+                aria-label={`Stop ${index + 1} opacity`}
+                borderRadius="lg"
+              />
+              <Text fontSize="xs" color="gray.500">
+                % opaque
+              </Text>
+              <IconButton
+                size="xs"
+                variant="ghost"
+                icon={<FiX />}
+                aria-label={`Remove stop ${index + 1}`}
+                isDisabled={rows.length <= 2}
+                onClick={() => onRows(rows.filter((_, i) => i !== index))}
+              />
+            </HStack>
+          ))}
+          <HStack spacing={3}>
+            <Button
+              size="xs"
+              variant="ghost"
+              leftIcon={<FiPlus />}
+              onClick={() => onRows([...rows, { ...rows[rows.length - 1], value: '' }])}
+            >
+              Add a colour
+            </Button>
+            <Checkbox size="sm" isChecked={steps} onChange={(e) => onSteps(e.target.checked)}>
+              Steps, not blended
+            </Checkbox>
+          </HStack>
+          <Text fontSize="xs" color={valid ? 'gray.500' : 'red.600'}>
+            {valid
+              ? 'Values beyond the first and last colours take those colours; nodata is transparent.'
+              : 'Give every colour a value, each above the one before.'}
+          </Text>
+        </VStack>
+      </Collapse>
+    </Box>
+  )
+}
+
 // Step 3: the batch, as it runs - it carries on if the dialog is closed.
-function BuildStatus({ build, pending, testId }: { build: BulkVrt; pending: string; testId: string }) {
+function BuildStatus({
+  build,
+  pending,
+  testId,
+}: {
+  build: { state: string; message?: string }
+  pending?: string
+  testId: string
+}) {
+  const text = build.message ?? (build.state === 'pending' ? pending : '')
+  if (!text) return null
   return (
     <HStack spacing={1.5} mt={1} data-testid={testId}>
       {build.state === 'building' && <Spinner size="xs" color="blue.500" />}
@@ -852,7 +1096,7 @@ function BuildStatus({ build, pending, testId }: { build: BulkVrt; pending: stri
         fontSize="xs"
         color={build.state === 'failed' ? 'red.600' : build.state === 'done' ? 'green.700' : 'gray.600'}
       >
-        {build.message ?? (build.state === 'pending' ? pending : '')}
+        {text}
       </Text>
     </HStack>
   )
@@ -956,15 +1200,13 @@ function ProgressStep({ batchId, onClose }: { batchId: string; onClose: () => vo
               <BuildStatus build={batch.vrt} pending="A VRT follows once the layers are done" testId="bulk-vrt" />
             )}
             {batch.rasterDataset && (
-              <BuildStatus
-                build={batch.rasterDataset}
-                pending="The dataset follows once the layers are done"
-                testId="bulk-dataset"
-              />
+              <BuildStatus build={batch.rasterDataset} testId="bulk-dataset" />
+            )}
+            {batch.pmtiles && (
+              <BuildStatus build={batch.pmtiles} testId="bulk-pmtiles-status" />
             )}
             <Text fontSize="xs" color="gray.600" mt={1} data-testid="bulk-summary-line">
               {batchSummary(batch)}
-              {counts.waiting > 0 && ` · ${counts.waiting} waiting`}
               {counts.skipped > 0 && ` · ${counts.skipped} skipped`}
               {` · ${batch.concurrency} processing server${batch.concurrency === 1 ? '' : 's'}`}
             </Text>
@@ -1008,9 +1250,7 @@ function ProgressStep({ batchId, onClose }: { batchId: string; onClose: () => vo
             )}
           />
           <HStack justify="space-between">
-            <Text fontSize="xs" color="gray.500">
-              {active ? 'You can close this: the batch keeps running, and shows in the Jobs panel.' : ' '}
-            </Text>
+            <Box />
             <HStack>
               {batch.status === 'cancelled' && (
                 <Button

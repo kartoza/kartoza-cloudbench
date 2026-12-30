@@ -9,7 +9,7 @@
 - bulk_upload: a folder's layers, converted N at a time
 - geopackage: GeoPackage layer inspection and conversion
 - catalogue: the catalogue page, layer collections
-- verification: Portolan checksum verification, upload targets
+- verification: where an upload would be published
 - styles: a layer's styles
 - helpers: request parameters the views share
 """

@@ -71,6 +71,33 @@ export interface BulkOptions {
   autoDestroy?: boolean
   // The preview page the files were chosen from: the folder's files after this key.
   startAfter?: string
+  // Also draw the raster dataset as PMTiles, coloured with this ramp (needs a dataset).
+  pmtiles?: PmtilesOptions | null
+}
+
+// A colour ramp stop: from `value` (in the raster's units), `color` (#rrggbb or #rrggbbaa).
+export interface PmtilesColorStop {
+  value: number
+  color: string
+}
+
+export interface PmtilesOptions {
+  colorRamp: PmtilesColorStop[]
+  // Each stop's colour up to the next one's, rather than blended.
+  steps: boolean
+  maxZoom: number
+  format: 'webp' | 'png'
+}
+
+// Where a batch's PMTiles have got to; drawn once its raster dataset is built.
+export interface BulkPmtiles {
+  state: 'pending' | 'building' | 'done' | 'failed' | 'cancelled'
+  message?: string
+  progress?: number
+  // Where it was published (state `done`).
+  key?: string
+  size?: number
+  tiles?: number
 }
 
 export type BulkJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped'
@@ -137,6 +164,8 @@ export interface BulkBatchSummary {
   vrt?: BulkVrt | null
   // Null unless its GeoTIFFs make one dataset.
   rasterDataset?: BulkVrt | null
+  // Null unless it was asked to draw the dataset as PMTiles.
+  pmtiles?: BulkPmtiles | null
   // Null without on-demand servers.
   servers?: BulkServers | null
   createdAt: string

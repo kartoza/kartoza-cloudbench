@@ -10,8 +10,8 @@ file when it's published (from the SHA-256 CloudNativeGIS reports for what it
 uploaded, checked in the bucket - see apps.s3.direct_upload). If a file
 is later overwritten or deleted directly in the bucket, the record goes
 stale — which Portolan counts as a conformance failure. This re-reads each
-file from S3 and compares, for the portolan_verify command and the S3
-connection panel's "Verify checksums".
+file from S3 and compares, for the portolan_verify command and "Verify
+checksums" on an S3 connection's admin page.
 """
 
 import hashlib

@@ -1,0 +1,111 @@
+{% extends "admin/base_site.html" %}
+{% comment %}
+  Checks each published layer of a connection's bucket, one request per layer
+  (S3ConnectionAdmin.verify_checksums_view).
+{% endcomment %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">Home</a>
+  &rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+  &rsaquo; <a href="{% url 'admin:cloudbench_s3_s3connection_changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+  &rsaquo; <a href="{% url 'admin:cloudbench_s3_s3connection_change' original.pk %}">{{ original }}</a>
+  &rsaquo; Verify checksums
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="content-main">
+  <p>
+    Re-reads each published layer's files and checks them against the checksums recorded in its
+    catalog entry. A mismatch means a file was changed or removed without re-publishing the layer.
+  </p>
+  {% if layers %}
+    <p id="verify-progress" role="status">Starting&hellip;</p>
+    <p>
+      <button type="button" class="button" id="verify-again" disabled>Verify again</button>
+      <button type="button" class="button" id="record-all" hidden>Add checksums to all without</button>
+    </p>
+    <table style="width: 100%">
+      <thead><tr><th>Layer</th><th>Folder</th><th>Result</th></tr></thead>
+      <tbody id="verify-layers"></tbody>
+    </table>
+    <form id="verify-csrf" hidden>{% csrf_token %}</form>
+    {{ layers|json_script:"verify-data" }}
+    {{ can_record|json_script:"verify-can-record" }}
+    <script>
+      (function () {
+        const LABELS = {
+          ok: 'Verified', mismatch: 'Mismatch', unreadable: 'Unreadable', unverifiable: 'No checksums',
+        };
+        const PROBLEMS = ['mismatch', 'unreadable', 'error'];
+        const read = (id) => JSON.parse(document.getElementById(id).textContent);
+        const canRecord = read('verify-can-record');
+        const token = document.querySelector('#verify-csrf input').value;
+        const progress = document.getElementById('verify-progress');
+        const again = document.getElementById('verify-again');
+        const recordAll = document.getElementById('record-all');
+        const body = document.getElementById('verify-layers');
+
+        const rows = read('verify-data').map((layer) => {
+          const row = body.insertRow();
+          row.insertCell().textContent = layer.title;
+          row.insertCell().textContent = layer.folder + '/';
+          return { folder: layer.folder, cell: row.insertCell(), status: null };
+        });
+
+        async function send(row, action) {
+          row.cell.textContent = action === 'record' ? 'Adding checksums…' : 'Checking…';
+          try {
+            const response = await fetch(window.location.pathname, {
+              method: 'POST',
+              headers: { 'X-CSRFToken': token },
+              body: new URLSearchParams({ folder: row.folder, action }),
+            });
+            const type = response.headers.get('Content-Type') || '';
+            const result = type.includes('json') ? await response.json() : {};
+            if (!response.ok) throw new Error(result.error || 'HTTP ' + response.status);
+            row.status = result.status;
+            const good = result.files.filter((file) => file.status === 'ok').length;
+            row.cell.textContent = LABELS[result.status] + (result.status === 'ok' ? ' · ' + good + ' files' : '');
+            for (const file of result.files.filter((file) => file.status !== 'ok')) {
+              const line = document.createElement('div');
+              line.textContent = (file.status === 'missing' ? 'Missing: ' : 'Changed: ') + file.key;
+              row.cell.append(line);
+            }
+          } catch (error) {
+            row.status = 'error';
+            row.cell.textContent = 'Error: ' + error.message;
+          }
+          row.cell.style.color = PROBLEMS.includes(row.status) ? 'var(--error-fg)' : '';
+        }
+
+        async function run(targets, action) {
+          again.disabled = true;
+          recordAll.disabled = true;
+          let done = 0;
+          for (const row of targets) {
+            progress.textContent = done + ' of ' + targets.length + ' layers done';
+            await send(row, action);
+            done += 1;
+          }
+          const problems = rows.filter((row) => PROBLEMS.includes(row.status));
+          const without = rows.filter((row) => row.status === 'unverifiable');
+          progress.textContent = rows.length + ' layers checked, ' + problems.length + ' with problems, '
+            + without.length + ' without checksums';
+          recordAll.hidden = !canRecord || !without.length;
+          recordAll.disabled = false;
+          again.disabled = false;
+        }
+
+        again.addEventListener('click', () => run(rows, 'verify'));
+        recordAll.addEventListener('click', () =>
+          run(rows.filter((row) => row.status === 'unverifiable'), 'record'));
+        run(rows, 'verify');
+      })();
+    </script>
+  {% else %}
+    <p>This bucket has no published layers (no readable catalog.json).</p>
+  {% endif %}
+</div>
+{% endblock %}

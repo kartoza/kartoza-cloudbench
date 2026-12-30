@@ -172,11 +172,11 @@ describe('BulkUploadDialog', () => {
       maxZError: null,
       createVrt: false,
       vrtName: '',
+      pmtiles: null,
     })
     await waitFor(() => expect(screen.getByTestId('bulk-summary-line')).toHaveTextContent('0 of 2 done'))
     expect(screen.getByTestId('bulk-summary-line')).toHaveTextContent('1 running')
     expect(screen.getByText('districts.zip')).toBeInTheDocument()
-    expect(screen.getByText(/keeps running, and shows in the Jobs panel/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Cancel batch' })).toBeEnabled()
   })
 
@@ -230,7 +230,7 @@ describe('BulkUploadDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByText(/3 layers found/)
 
-    expect(screen.getByLabelText(/Also publish a VRT of the 2 GeoTIFFs/)).toBeChecked()
+    expect(screen.getByLabelText(/Publish a VRT/)).toBeChecked()
     expect(screen.getByLabelText('VRT name')).toHaveValue('incoming-vrt')
     fireEvent.change(screen.getByLabelText('VRT name'), { target: { value: 'tiles-vrt' } })
     fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))
@@ -246,7 +246,7 @@ describe('BulkUploadDialog', () => {
     await screen.findByText(/2 layers found/)
 
     act(() => screen.getByLabelText('Convert b.tif').click())
-    await waitFor(() => expect(screen.getByLabelText(/Also publish a VRT/)).toBeDisabled())
+    await waitFor(() => expect(screen.getByLabelText(/Publish a VRT/)).toBeDisabled())
     expect(screen.queryByLabelText('VRT name')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))
 
@@ -259,7 +259,7 @@ describe('BulkUploadDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByText(/3 layers found/)
 
-    expect(screen.queryByLabelText(/Also publish a VRT/)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/Publish a VRT/)).not.toBeInTheDocument()
   })
 
   it('offers a Web Mercator COG for any GeoTIFF, checked by default', async () => {
@@ -314,13 +314,13 @@ describe('BulkUploadDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     await screen.findByText(/2 layers found/)
 
-    expect(screen.getByTestId('bulk-pages')).toHaveTextContent('Files 1–2 are listed')
+    expect(screen.getByTestId('bulk-pages')).toHaveTextContent('Showing files 1–2.')
     expect(screen.getByRole('button', { name: 'Previous files' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Next files' }))
 
     await screen.findByText(/1 layer found/)
     expect(api.previewBulk).toHaveBeenLastCalledWith('c1', 'incoming/', 'root', '', 'c1', 'incoming/b.zip')
-    expect(screen.getByTestId('bulk-pages')).toHaveTextContent('Files 3–3 are listed')
+    expect(screen.getByTestId('bulk-pages')).toHaveTextContent('Showing files 3–3.')
     expect(screen.getByRole('button', { name: 'Next files' })).toBeDisabled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Start bulk upload' }))

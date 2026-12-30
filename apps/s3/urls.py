@@ -180,26 +180,11 @@ urlpatterns = [
         geopackage.S3GeoPackageConvertView.as_view(),
         name="s3-gpkg-convert",
     ),
-    # Portolan catalog checksum verification
-    path(
-        "s3/portolan/layers/<str:conn_id>",
-        verification.S3PortolanLayersView.as_view(),
-        name="s3-portolan-layers",
-    ),
-    path(
-        "s3/portolan/verify/<str:conn_id>",
-        verification.S3PortolanVerifyView.as_view(),
-        name="s3-portolan-verify",
-    ),
+    # Where an upload would be published
     path(
         "s3/portolan/target/<str:conn_id>",
         verification.S3PortolanTargetView.as_view(),
         name="s3-portolan-target",
-    ),
-    path(
-        "s3/portolan/record/<str:conn_id>",
-        verification.S3PortolanRecordView.as_view(),
-        name="s3-portolan-record",
     ),
     # A layer's styles (?folder=)
     path(

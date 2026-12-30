@@ -1597,6 +1597,45 @@ def test_root_takes_one_raster_into_the_dataset_an_earlier_page_made(owner, conn
     assert batch.destination_prefix == "incoming-dataset/"
 
 
+PMTILES_OPTIONS = {
+    "colorRamp": [{"value": 0, "color": "#ffffff00"}, {"value": 2, "color": "#08306b"}],
+    "maxZoom": 16,
+}
+
+
+@pytest.mark.django_db
+def test_a_dataset_can_also_be_drawn_as_pmtiles(owner, connection, s3, manual):
+    seed(s3, ["a.tif", "b.tif"])
+
+    batch = start(
+        owner,
+        connection,
+        ["a.tif", "b.tif"],
+        destination="folder",
+        destination_prefix="out/",
+        pmtiles_options=PMTILES_OPTIONS,
+    )
+
+    assert batch.pmtiles_options["maxZoom"] == 16
+    assert batch.pmtiles == {"state": "pending"}
+    assert batch.to_dict()["pmtiles"] == {"state": "pending"}
+
+
+@pytest.mark.django_db
+def test_pmtiles_need_a_dataset(owner, connection, s3, manual):
+    seed(s3, ["a.tif", "b.tif"])
+
+    with pytest.raises(ValueError, match="drawn from a raster dataset"):
+        start(
+            owner,
+            connection,
+            ["a.tif", "b.tif"],
+            destination="beside",
+            pmtiles_options=PMTILES_OPTIONS,
+        )
+    assert not CngLiteBatch.objects.exists()
+
+
 # -- the EPSG:3857 reprojection of a batch's GeoTIFFs ------------------------------------
 
 

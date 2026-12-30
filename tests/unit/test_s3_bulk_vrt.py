@@ -630,7 +630,7 @@ def test_a_failed_tile_is_excluded_not_fatal(tile_batch, s3, scratch):
 
 
 @pytest.mark.django_db
-def test_nothing_converted_fails_the_dataset(tile_batch):
+def test_nothing_converted_fails_the_dataset(tile_batch, s3):
     state = bulk_vrt.publish_raster_dataset(tile_batch)
 
     assert state["state"] == "failed"
@@ -731,7 +731,7 @@ def overviews(settings, s3, tmp_path):
     settings.RASTER_OVERVIEW_MAX_SIZE = 64
     remote = tmp_path / "remote"
 
-    def source_path(_s3_client, key):
+    def source_path(_s3_client, key, _expiry=None):
         path = remote / key
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(s3.objects[key])

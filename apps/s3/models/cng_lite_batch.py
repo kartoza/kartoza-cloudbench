@@ -82,6 +82,10 @@ class CngLiteBatch(models.Model):
     vrt_name = models.CharField(max_length=255, blank=True, default="")
     vrt = models.JSONField(default=dict, blank=True)
     raster_dataset = models.JSONField(default=dict, blank=True)
+    # PMTiles of the raster dataset (see apps.s3.bulk_pmtiles): the options
+    # asked for, empty for none, and where they have got to.
+    pmtiles_options = models.JSONField(default=dict, blank=True)
+    pmtiles = models.JSONField(default=dict, blank=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.RUNNING)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -178,6 +182,7 @@ class CngLiteBatch(models.Model):
             "maxZError": self.max_z_error,
             "vrt": self.vrt if self.create_vrt else None,
             "rasterDataset": self.raster_dataset or None,
+            "pmtiles": self.pmtiles or None,
             "servers": self.servers_summary(),
             "createdAt": self.created_at.isoformat(),
             "completedAt": self.completed_at.isoformat() if self.completed_at else None,
